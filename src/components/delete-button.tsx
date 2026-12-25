@@ -19,11 +19,13 @@ export function DeleteButton({
 	ledgerId,
 	table,
 	id,
+	label = "Delete",
 	description,
 }: {
 	ledgerId: string
 	table: "records" | "transfers"
 	id: string
+	label?: string
 	description: string
 }) {
 	const goBack = useGoBack(`/ledgers/${ledgerId}`)
@@ -36,18 +38,23 @@ export function DeleteButton({
 	return (
 		<AlertDialog>
 			<AlertDialogTrigger asChild>
-				<Button variant="destructive" disabled={remove.isPending}>
-					Delete
+				<Button
+					variant="destructive"
+					size="default"
+					disabled={remove.isPending}
+					className="w-full"
+				>
+					{label}
 				</Button>
 			</AlertDialogTrigger>
-			<AlertDialogContent>
+			<AlertDialogContent className="rounded-[20px]">
 				<AlertDialogHeader>
 					<AlertDialogTitle>Delete this for everyone?</AlertDialogTitle>
 					<AlertDialogDescription>{description}</AlertDialogDescription>
 				</AlertDialogHeader>
 				<AlertDialogFooter>
-					<AlertDialogCancel>Cancel</AlertDialogCancel>
-					<AlertDialogAction variant="destructive" onClick={() => remove.mutate()}>
+					<AlertDialogCancel variant="secondary">Cancel</AlertDialogCancel>
+					<AlertDialogAction variant="destructive-solid" onClick={() => remove.mutate()}>
 						Delete
 					</AlertDialogAction>
 				</AlertDialogFooter>

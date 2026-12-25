@@ -1,5 +1,13 @@
 import { describe, expect, test } from "vitest"
-import { balancesOf, outstandingOf, resolveSplits, settle, sharesOf } from "./ledger"
+import {
+	balancesOf,
+	outstandingOf,
+	resolveSplits,
+	settle,
+	settledAt,
+	shareSettlement,
+	sharesOf,
+} from "./ledger"
 import { allocate, convert, formatMoney, parseDecimal, toDecimalText } from "./money"
 import type { Ledger, LedgerRecord, Transfer } from "./schemas"
 
@@ -64,7 +72,12 @@ describe("money", () => {
 
 	test("parses typed amounts by currency decimals", () => {
 		expect(parseDecimal("178,430", 0)).toBe(178430)
+		expect(parseDecimal("1,234", 2)).toBe(123400)
+		expect(parseDecimal("1,234.50", 2)).toBe(123450)
 		expect(parseDecimal("12.5", 2)).toBe(1250)
+		expect(parseDecimal("12,50", 2)).toBe(1250)
+		expect(parseDecimal("12,5", 2)).toBe(1250)
+		expect(parseDecimal(",50", 2)).toBe(50)
 		expect(parseDecimal(".5", 2)).toBe(50)
 		expect(parseDecimal("12.5", 0)).toBeNull()
 		expect(parseDecimal("12.505", 2)).toBeNull()
@@ -141,6 +154,192 @@ describe("outstanding", () => {
 		const income = record({ type: "income" })
 		const paid = transfer({ record_id: "r1", from_id: "a", to_id: "b" })
 		expect(outstandingOf(ledger([income], [paid]), income)).toEqual({ b: 0, c: 333 })
+	})
+
+	test("overpayment leaves negative outstanding", () => {
+		const paid = transfer({ record_id: "r1", amount: 400 })
+		expect(outstandingOf(ledger([record({})], [paid]), record({}))).toEqual({
+			b: -67,
+			c: 333,
+		})
+	})
+})
+
+describe("settledAt", () => {
+	test("marks one person settled net while another still owes", () => {
+		const r1 = record({ created_at: 100 })
+		const t1 = transfer({ from_id: "b", to_id: "a", amount: 333, created_at: 200 })
+		const l = ledger([r1], [t1])
+		const settled = settledAt(l)
+
+		expect(settled).toEqual({ b: 200 })
+		expect(shareSettlement(r1, "b", settled, false)).toBe("settled")
+		expect(shareSettlement(r1, "c", settled, false)).toBeNull()
+	})
+
+	test("keeps old expenses closed after a new expense is added", () => {
+		const r1 = record({ id: "r1", created_at: 100 })
+		const t1 = transfer({ id: "t1", from_id: "b", to_id: "a", amount: 333, created_at: 200 })
+		const t2 = transfer({ id: "t2", from_id: "c", to_id: "a", amount: 333, created_at: 210 })
+		const r2 = record({ id: "r2", created_at: 300, amount: 300 })
+		const l = ledger([r1, r2], [t1, t2])
+		const settled = settledAt(l)
+
+		expect(shareSettlement(r1, "b", settled, false)).toBe("settled")
+		expect(shareSettlement(r1, "c", settled, false)).toBe("settled")
+		expect(shareSettlement(r2, "b", settled, false)).toBeNull()
+		expect(shareSettlement(r2, "c", settled, false)).toBeNull()
+	})
+
+	test("backdated expense added after settlement stays open", () => {
+		const r1 = record({ id: "r1", date: "2026-12-24", created_at: 100 })
+		const t1 = transfer({ id: "t1", from_id: "b", to_id: "a", amount: 333, created_at: 200 })
+		const backdated = record({ id: "r2", date: "2026-12-20", created_at: 300 })
+		const l = ledger([r1, backdated], [t1])
+		const settled = settledAt(l)
+
+		expect(shareSettlement(r1, "b", settled, false)).toBe("settled")
+		expect(shareSettlement(backdated, "b", settled, false)).toBeNull()
+	})
+
+	test("partial net payment leaves shares open", () => {
+		const r1 = record({ created_at: 100 })
+		const partial = transfer({ from_id: "b", to_id: "a", amount: 100, created_at: 200 })
+		const l = ledger([r1], [partial])
+		const settled = settledAt(l)
+
+		expect(settled).toEqual({})
+		expect(shareSettlement(r1, "b", settled, false)).toBeNull()
+	})
+
+	test("opposite debts cleared by one net payment close both sides", () => {
+		const r1 = record({
+			id: "r1",
+			payer_id: "a",
+			amount: 200,
+			splits: [
+				{ person_id: "a", value: 1 },
+				{ person_id: "b", value: 1 },
+			],
+			created_at: 100,
+		})
+		const r2 = record({
+			id: "r2",
+			payer_id: "b",
+			amount: 100,
+			splits: [
+				{ person_id: "a", value: 1 },
+				{ person_id: "b", value: 1 },
+			],
+			created_at: 150,
+		})
+		const net = transfer({ from_id: "b", to_id: "a", amount: 50, created_at: 200 })
+		const l = ledger([r1, r2], [net])
+		const settled = settledAt(l)
+
+		expect(settled).toEqual({ a: 200, b: 200, c: 200 })
+		expect(shareSettlement(r1, "b", settled, false)).toBe("settled")
+		expect(shareSettlement(r2, "a", settled, false)).toBe("settled")
+	})
+
+	test("multi-hop settlement closing the whole ledger closes bystander shares too", () => {
+		const four = ["a", "b", "c", "d"].map(id => ({ id, name: id.toUpperCase() }))
+		const r1 = record({
+			id: "r1",
+			payer_id: "a",
+			amount: 1000,
+			splits: [{ person_id: "b", value: 1 }],
+			created_at: 100,
+		})
+		const r2 = record({
+			id: "r2",
+			payer_id: "b",
+			amount: 1000,
+			splits: [{ person_id: "c", value: 1 }],
+			created_at: 110,
+		})
+		const r3 = record({
+			id: "r3",
+			payer_id: "c",
+			amount: 1000,
+			splits: [{ person_id: "d", value: 1 }],
+			created_at: 120,
+		})
+		const t1 = transfer({ from_id: "d", to_id: "a", amount: 1000, created_at: 200 })
+		const r4 = record({
+			id: "r4",
+			payer_id: "a",
+			amount: 500,
+			splits: [{ person_id: "d", value: 1 }],
+			created_at: 300,
+		})
+		const l: Ledger = { ...ledger([r1, r2, r3, r4], [t1]), people: four }
+		const settled = settledAt(l)
+
+		expect(shareSettlement(r2, "c", settled, false)).toBe("settled")
+		expect(shareSettlement(r4, "d", settled, false)).toBeNull()
+	})
+
+	test("equal expenses that cancel out stay closed after a later expense", () => {
+		const r1 = record({
+			id: "r1",
+			payer_id: "a",
+			amount: 1000,
+			splits: [
+				{ person_id: "a", value: 1 },
+				{ person_id: "b", value: 1 },
+			],
+			created_at: 100,
+		})
+		const r2 = record({
+			id: "r2",
+			payer_id: "b",
+			amount: 1000,
+			splits: [
+				{ person_id: "a", value: 1 },
+				{ person_id: "b", value: 1 },
+			],
+			created_at: 150,
+		})
+		const r3 = record({
+			id: "r3",
+			payer_id: "a",
+			amount: 400,
+			splits: [
+				{ person_id: "a", value: 1 },
+				{ person_id: "b", value: 1 },
+			],
+			created_at: 200,
+		})
+		const settled = settledAt(ledger([r1, r2, r3]))
+
+		expect(shareSettlement(r1, "b", settled, false)).toBe("settled")
+		expect(shareSettlement(r2, "a", settled, false)).toBe("settled")
+		expect(shareSettlement(r3, "b", settled, false)).toBeNull()
+	})
+
+	test("when only the payer hits zero, debtor share is owed via balances", () => {
+		const four = ["a", "b", "c", "d"].map(id => ({ id, name: id.toUpperCase() }))
+		const r1 = record({
+			id: "r1",
+			payer_id: "a",
+			amount: 50,
+			splits: [{ person_id: "c", value: 1 }],
+			created_at: 100,
+		})
+		const r2 = record({
+			id: "r2",
+			payer_id: "d",
+			amount: 150,
+			splits: [{ person_id: "a", value: 1 }],
+			created_at: 110,
+		})
+		const t1 = transfer({ from_id: "a", to_id: "d", amount: 100, created_at: 200 })
+		const l: Ledger = { ...ledger([r1, r2], [t1]), people: four }
+		const settled = settledAt(l)
+
+		expect(settled).toEqual({ a: 200 })
+		expect(shareSettlement(r1, "c", settled, false)).toBe("via-balances")
 	})
 })
 

@@ -1,30 +1,27 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+
+@font-face {
+	font-family: "Allo";
+	src: url("/fonts/AlloVariable.woff2") format("woff2");
+	font-weight: 100 900;
+	font-style: normal;
+	font-display: swap;
+}
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
 	--font-heading: var(--font-sans);
-	--font-sans: "Geist Variable", sans-serif;
-	--color-sidebar-ring: var(--sidebar-ring);
-	--color-sidebar-border: var(--sidebar-border);
-	--color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-	--color-sidebar-accent: var(--sidebar-accent);
-	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-	--color-sidebar-primary: var(--sidebar-primary);
-	--color-sidebar-foreground: var(--sidebar-foreground);
-	--color-sidebar: var(--sidebar);
-	--color-chart-5: var(--chart-5);
-	--color-chart-4: var(--chart-4);
-	--color-chart-3: var(--chart-3);
-	--color-chart-2: var(--chart-2);
-	--color-chart-1: var(--chart-1);
+	--font-sans: "Allo", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
 	--color-ring: var(--ring);
 	--color-input: var(--input);
 	--color-border: var(--border);
 	--color-destructive: var(--destructive);
+	--color-accent-blue: var(--accent-blue);
+	--color-tint: var(--tint);
+	--color-tint-foreground: var(--tint-foreground);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-accent: var(--accent);
 	--color-muted-foreground: var(--muted-foreground);
@@ -47,90 +44,208 @@
 	--radius-xl: calc(var(--radius) * 1.4);
 	--radius-2xl: calc(var(--radius) * 1.8);
 	--radius-3xl: calc(var(--radius) * 2.2);
-	--radius-4xl: calc(var(--radius) * 2.6);
 }
 
 :root {
-	--background: oklch(1 0 0);
-	--foreground: oklch(0.145 0 0);
-	--card: oklch(1 0 0);
-	--card-foreground: oklch(0.145 0 0);
-	--popover: oklch(1 0 0);
-	--popover-foreground: oklch(0.145 0 0);
-	--primary: oklch(0.541 0.281 293.009);
-	--primary-foreground: oklch(0.985 0 0);
-	--secondary: oklch(0.97 0 0);
-	--secondary-foreground: oklch(0.205 0 0);
-	--muted: oklch(0.97 0 0);
-	--muted-foreground: oklch(0.556 0 0);
-	--accent: oklch(0.97 0 0);
-	--accent-foreground: oklch(0.205 0 0);
-	--destructive: oklch(0.577 0.245 27.325);
-	--border: oklch(0.922 0 0);
-	--input: oklch(0.922 0 0);
-	--ring: oklch(0.708 0 0);
-	--chart-1: oklch(0.87 0 0);
-	--chart-2: oklch(0.556 0 0);
-	--chart-3: oklch(0.439 0 0);
-	--chart-4: oklch(0.371 0 0);
-	--chart-5: oklch(0.269 0 0);
-	--positive: oklch(0.527 0.154 150.069);
-	--negative: oklch(0.553 0.195 38.402);
-	--radius: 0.625rem;
-	--sidebar: oklch(0.985 0 0);
-	--sidebar-foreground: oklch(0.145 0 0);
-	--sidebar-primary: oklch(0.205 0 0);
-	--sidebar-primary-foreground: oklch(0.985 0 0);
-	--sidebar-accent: oklch(0.97 0 0);
-	--sidebar-accent-foreground: oklch(0.205 0 0);
-	--sidebar-border: oklch(0.922 0 0);
-	--sidebar-ring: oklch(0.708 0 0);
+	--background: #f4f7f7;
+	--foreground: #0b0d10;
+	--card: #ffffff;
+	--card-foreground: #0b0d10;
+	--popover: #ffffff;
+	--popover-foreground: #0b0d10;
+	--primary: #007482;
+	--primary-foreground: #ffffff;
+	--secondary: #eaeef0;
+	--secondary-foreground: #0b0d10;
+	--muted: #eaeef0;
+	--muted-foreground: #606970;
+	--accent: #eaeef0;
+	--accent-foreground: #0b0d10;
+	--accent-blue: #007482;
+	--tint: #e0f2f4;
+	--tint-foreground: #005f6b;
+	--destructive: #c9252d;
+	--positive: #0a7f3f;
+	--negative: #b93815;
+	--border: rgba(11, 13, 16, 0.08);
+	--input: rgba(11, 13, 16, 0.11);
+	--ring: #007482;
+	--radius: 0.75rem;
+	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+	/* Allo variable optical weight grade (light) */
+	--w-regular: 420;
+	--w-medium: 520;
+	--w-semibold: 610;
+	--w-hero: 660;
+	--w-cents: 530;
 }
 
 .dark {
-	--positive: oklch(0.792 0.209 151.711);
-	--negative: oklch(0.75 0.183 55.934);
-	--background: oklch(0.145 0 0);
-	--foreground: oklch(0.985 0 0);
-	--card: oklch(0.205 0 0);
-	--card-foreground: oklch(0.985 0 0);
-	--popover: oklch(0.205 0 0);
-	--popover-foreground: oklch(0.985 0 0);
-	--primary: oklch(0.541 0.281 293.009);
-	--primary-foreground: oklch(0.985 0 0);
-	--secondary: oklch(0.269 0 0);
-	--secondary-foreground: oklch(0.985 0 0);
-	--muted: oklch(0.269 0 0);
-	--muted-foreground: oklch(0.708 0 0);
-	--accent: oklch(0.269 0 0);
-	--accent-foreground: oklch(0.985 0 0);
-	--destructive: oklch(0.704 0.191 22.216);
-	--border: oklch(1 0 0 / 10%);
-	--input: oklch(1 0 0 / 15%);
-	--ring: oklch(0.556 0 0);
-	--chart-1: oklch(0.87 0 0);
-	--chart-2: oklch(0.556 0 0);
-	--chart-3: oklch(0.439 0 0);
-	--chart-4: oklch(0.371 0 0);
-	--chart-5: oklch(0.269 0 0);
-	--sidebar: oklch(0.205 0 0);
-	--sidebar-foreground: oklch(0.985 0 0);
-	--sidebar-primary: oklch(0.488 0.243 264.376);
-	--sidebar-primary-foreground: oklch(0.985 0 0);
-	--sidebar-accent: oklch(0.269 0 0);
-	--sidebar-accent-foreground: oklch(0.985 0 0);
-	--sidebar-border: oklch(1 0 0 / 10%);
-	--sidebar-ring: oklch(0.556 0 0);
+	--background: #000000;
+	--foreground: #ffffff;
+	--card: #141718;
+	--card-foreground: #ffffff;
+	--popover: #1b2022;
+	--popover-foreground: #ffffff;
+	--primary: #0a8c9c;
+	--primary-foreground: #ffffff;
+	--secondary: #222628;
+	--secondary-foreground: #ffffff;
+	--muted: #222628;
+	--muted-foreground: #949ea3;
+	--accent: #222628;
+	--accent-foreground: #ffffff;
+	--accent-blue: #5bd4e2;
+	--tint: #0e2b2f;
+	--tint-foreground: #5bd4e2;
+	--destructive: #ff6961;
+	--positive: #3ecf7a;
+	--negative: #ff9466;
+	--border: rgba(255, 255, 255, 0.1);
+	--input: rgba(255, 255, 255, 0.14);
+	--ring: #5bd4e2;
+
+	/* Optical grade compensation (-30 to -40 wght) for light-on-black halation */
+	--w-regular: 390;
+	--w-medium: 485;
+	--w-semibold: 575;
+	--w-hero: 620;
+	--w-cents: 495;
 }
 
 @layer base {
 	* {
 		@apply border-border outline-ring/50;
 	}
-	body {
-		@apply bg-background text-foreground;
-	}
+
 	html {
 		@apply font-sans;
+		font-optical-sizing: auto;
+		-webkit-tap-highlight-color: transparent;
+		overscroll-behavior: none;
 	}
+
+	body {
+		@apply bg-background text-foreground antialiased;
+		font-variation-settings:
+			"wght" var(--w-regular),
+			"ROND" 25;
+		overscroll-behavior: none;
+	}
+
+	button,
+	a,
+	[role="button"] {
+		touch-action: manipulation;
+	}
+
+	button,
+	[role="button"] {
+		user-select: none;
+		-webkit-user-select: none;
+		-webkit-touch-callout: none;
+	}
+	@media (pointer: coarse) {
+		input,
+		textarea,
+		select {
+			font-size: 16px;
+		}
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+}
+
+/* Allo Variable typographic roles — motivated opsz, wght & ROND contrast */
+@utility tnum {
+	font-variant-numeric: tabular-nums;
+	font-feature-settings:
+		"tnum" 1,
+		"calt" 1;
+}
+
+@utility font-hero {
+	font-variation-settings:
+		"wght" var(--w-hero),
+		"ROND" 80,
+		"opsz" 32;
+	letter-spacing: -0.035em;
+}
+
+@utility font-cents {
+	font-variation-settings:
+		"wght" var(--w-cents),
+		"ROND" 80,
+		"opsz" 28;
+	letter-spacing: -0.02em;
+}
+
+@utility font-title {
+	font-variation-settings:
+		"wght" var(--w-hero),
+		"ROND" 65,
+		"opsz" 32;
+	letter-spacing: -0.025em;
+}
+
+@utility font-section {
+	font-variation-settings:
+		"wght" var(--w-semibold),
+		"ROND" 55,
+		"opsz" 18;
+	letter-spacing: -0.012em;
+}
+
+@utility font-row {
+	font-variation-settings:
+		"wght" var(--w-medium),
+		"ROND" 25,
+		"opsz" 15;
+}
+
+@utility font-detail {
+	font-variation-settings:
+		"wght" var(--w-regular),
+		"ROND" 15,
+		"opsz" 12;
+}
+
+@utility font-pill {
+	font-variation-settings:
+		"wght" var(--w-medium),
+		"ROND" 65,
+		"opsz" 14;
+}
+
+@utility font-pill-strong {
+	font-variation-settings:
+		"wght" var(--w-semibold),
+		"ROND" 65,
+		"opsz" 15;
+}
+
+@utility font-code {
+	font-variation-settings:
+		"wght" var(--w-semibold),
+		"ROND" 0,
+		"opsz" 12;
+	letter-spacing: 0.02em;
+}
+
+@utility pb-safe {
+	padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
+@utility pt-safe {
+	padding-top: env(safe-area-inset-top, 0px);
 }

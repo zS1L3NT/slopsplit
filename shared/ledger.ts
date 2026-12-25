@@ -70,6 +70,73 @@ export function outstandingOf(ledger: Ledger, record: LedgerRecord): Amounts {
 	return outstanding
 }
 
+/**
+ * When each person last reached zero via an unlinked transfer or when the entire ledger hit zero.
+ * Single chronological pass so rendering stays O(n log n).
+ */
+export function settledAt(ledger: Ledger): Amounts {
+	const settled: Amounts = {}
+	const balances: Amounts = Object.fromEntries(ledger.people.map(p => [p.id, 0]))
+	const entries = [...ledger.records, ...ledger.transfers].sort(
+		(a, b) => a.created_at - b.created_at,
+	)
+
+	let i = 0
+	while (i < entries.length) {
+		const time = entries[i]!.created_at
+		const unlinked: Transfer[] = []
+
+		while (i < entries.length && entries[i]!.created_at === time) {
+			const entry = entries[i]!
+			const total = inLedgerCurrency(ledger, entry)
+			if ("payer_id" in entry) {
+				const sign = entry.type === "expense" ? 1 : -1
+				balances[entry.payer_id]! += sign * total
+				for (const [personId, share] of Object.entries(sharesOf(ledger, entry, total))) {
+					balances[personId]! -= sign * share
+				}
+			} else {
+				balances[entry.from_id]! += total
+				balances[entry.to_id]! -= total
+				if (!entry.record_id) unlinked.push(entry)
+			}
+			i++
+		}
+
+		if (Object.values(balances).every(b => b === 0)) {
+			for (const person of ledger.people) settled[person.id] = time
+		} else {
+			for (const payment of unlinked) {
+				for (const id of [payment.from_id, payment.to_id]) {
+					if (balances[id] === 0) settled[id] = time
+				}
+			}
+		}
+	}
+
+	return settled
+}
+
+/**
+ * Whether an unpaid share was already closed through Balances:
+ * - "settled": the whole ledger or this person reached zero after the record.
+ * - "via-balances": only the payer reached zero; this person still owes the group.
+ * - null: still open on this record.
+ */
+export function shareSettlement(
+	record: LedgerRecord,
+	personId: string,
+	settled: Amounts,
+	allSettled: boolean,
+): "settled" | "via-balances" | null {
+	if (allSettled) return "settled"
+	const personSettled = settled[personId]
+	if (personSettled !== undefined && record.created_at <= personSettled) return "settled"
+	const payerSettled = settled[record.payer_id]
+	if (payerSettled !== undefined && record.created_at <= payerSettled) return "via-balances"
+	return null
+}
+
 /** Payments that clear every balance: at most one fewer than the number of people. */
 export function settle(balances: Amounts) {
 	const left = Object.entries(balances).map(([id, amount]) => ({ id, amount }))

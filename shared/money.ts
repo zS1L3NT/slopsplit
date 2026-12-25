@@ -37,12 +37,23 @@ export function formatMoney(amount: number, currency: Currency) {
 	}).format(amount / 10 ** decimals)
 }
 
-/** Reads typed text like "1,234.5" into an integer with the given decimals, or null if it isn't one. */
+/** Reads typed text like "1,234.5" or "12,50" into an integer with the given decimals, or null. */
 export function parseDecimal(text: string, decimals: number) {
-	const match = text
-		.replaceAll(",", "")
-		.trim()
-		.match(/^(\d*)(?:\.(\d*))?$/)
+	let normalized = text.trim().replaceAll(/\s+/g, "")
+	if (!normalized) return null
+
+	// Treat a single comma with 1..decimals trailing digits (and no dot) as a decimal separator
+	if (decimals > 0 && !normalized.includes(".")) {
+		const commas = normalized.match(/,/g)?.length ?? 0
+		if (commas === 1) {
+			const [left = "", right = ""] = normalized.split(",")
+			if (right.length > 0 && right.length <= decimals && /^\d*$/.test(left)) {
+				normalized = `${left}.${right}`
+			}
+		}
+	}
+
+	const match = normalized.replaceAll(",", "").match(/^(\d*)(?:\.(\d*))?$/)
 	const [, whole = "", fraction = ""] = match ?? []
 	if ((!whole && !fraction) || fraction.length > decimals) return null
 

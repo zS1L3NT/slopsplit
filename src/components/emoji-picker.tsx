@@ -2,6 +2,7 @@ import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { cn } from "@/lib/utils"
 
 const EMOJIS = [
 	..."🍛🍜🍲🥘🍗🍖🥩🍣🍕🍔🥟🍞🍰🍦☕🧋🍺🍶🍷🥤",
@@ -12,9 +13,11 @@ const EMOJIS = [
 export function EmojiPicker({
 	value,
 	onChange,
+	className,
 }: {
 	value: string
 	onChange: (icon: string) => void
+	className?: string
 }) {
 	const [open, setOpen] = useState(false)
 
@@ -28,15 +31,32 @@ export function EmojiPicker({
 			<PopoverTrigger asChild>
 				<Button
 					type="button"
-					variant="outline"
+					variant="secondary"
 					size="icon"
-					className="text-xl"
+					className={cn("size-11 text-xl", className)}
 					aria-label="Icon"
 				>
 					{value}
 				</Button>
 			</PopoverTrigger>
-			<PopoverContent align="start" className="w-80">
+			<PopoverContent
+				align="start"
+				onOpenAutoFocus={event => event.preventDefault()}
+				className="w-[min(20rem,calc(100vw-2rem))] rounded-[20px] p-3"
+			>
+				<div className="grid max-h-60 grid-cols-7 overflow-y-auto">
+					{EMOJIS.map(emoji => (
+						<Button
+							key={emoji}
+							type="button"
+							variant="ghost"
+							className="h-10 rounded-xl px-0 text-xl"
+							onClick={() => pick(emoji)}
+						>
+							{emoji}
+						</Button>
+					))}
+				</div>
 				<Input
 					placeholder="Or type any emoji"
 					aria-label="Type any emoji"
@@ -47,19 +67,6 @@ export function EmojiPicker({
 							pick(first.segment)
 					}}
 				/>
-				<div className="grid grid-cols-8">
-					{EMOJIS.map(emoji => (
-						<Button
-							key={emoji}
-							type="button"
-							variant="ghost"
-							className="h-9 px-0 text-xl"
-							onClick={() => pick(emoji)}
-						>
-							{emoji}
-						</Button>
-					))}
-				</div>
 			</PopoverContent>
 		</Popover>
 	)

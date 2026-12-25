@@ -1,4 +1,5 @@
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { cn } from "@/lib/utils"
 import { CURRENCY_CODES, type Currency } from "~/money"
 
 export function CurrencySelect({
@@ -7,6 +8,7 @@ export function CurrencySelect({
 	onChange,
 	first,
 	disabled,
+	size,
 	className,
 }: {
 	id?: string
@@ -14,13 +16,15 @@ export function CurrencySelect({
 	onChange: (currency: Currency) => void
 	first?: Currency
 	disabled?: boolean
+	size?: "sm" | "default"
 	className?: string
 }) {
 	return (
 		<NativeSelect
 			id={id}
 			aria-label="Currency"
-			className={className}
+			size={size}
+			className={cn("[&_select]:font-code", className)}
 			value={value}
 			onChange={event => onChange(event.target.value as Currency)}
 			disabled={disabled}

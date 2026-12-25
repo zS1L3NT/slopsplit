@@ -1,113 +1,117 @@
+import { ChevronsUpDown } from "lucide-react"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { cn } from "@/lib/utils"
 import type { Person } from "~/schemas"
 
-const COLORS = [
-	"bg-violet-600",
-	"bg-emerald-600",
-	"bg-orange-600",
-	"bg-sky-600",
-	"bg-pink-600",
-	"bg-amber-700",
-	"bg-teal-600",
-	"bg-red-600",
-	"bg-indigo-500",
-	"bg-lime-700",
+const AVATAR_STYLES = [
+	"bg-[oklch(0.92_0.05_245)] text-[oklch(0.35_0.09_245)] dark:bg-[oklch(0.30_0.06_245)] dark:text-[oklch(0.88_0.07_245)]",
+	"bg-[oklch(0.92_0.05_155)] text-[oklch(0.35_0.09_155)] dark:bg-[oklch(0.30_0.06_155)] dark:text-[oklch(0.88_0.07_155)]",
+	"bg-[oklch(0.93_0.06_80)] text-[oklch(0.38_0.10_75)] dark:bg-[oklch(0.32_0.06_75)] dark:text-[oklch(0.88_0.08_80)]",
+	"bg-[oklch(0.92_0.05_350)] text-[oklch(0.38_0.10_350)] dark:bg-[oklch(0.31_0.06_350)] dark:text-[oklch(0.88_0.07_350)]",
+	"bg-[oklch(0.92_0.05_190)] text-[oklch(0.35_0.09_190)] dark:bg-[oklch(0.30_0.06_190)] dark:text-[oklch(0.88_0.07_190)]",
+	"bg-[oklch(0.92_0.06_45)] text-[oklch(0.38_0.10_40)] dark:bg-[oklch(0.32_0.06_45)] dark:text-[oklch(0.88_0.08_45)]",
+	"bg-[oklch(0.92_0.05_215)] text-[oklch(0.35_0.09_215)] dark:bg-[oklch(0.30_0.06_215)] dark:text-[oklch(0.88_0.07_215)]",
+	"bg-[oklch(0.93_0.06_125)] text-[oklch(0.36_0.09_125)] dark:bg-[oklch(0.31_0.06_125)] dark:text-[oklch(0.88_0.07_125)]",
+	"bg-[oklch(0.92_0.05_20)] text-[oklch(0.38_0.10_20)] dark:bg-[oklch(0.31_0.06_20)] dark:text-[oklch(0.88_0.07_20)]",
+	"bg-[oklch(0.92_0.01_260)] text-[oklch(0.35_0.02_260)] dark:bg-[oklch(0.30_0.02_260)] dark:text-[oklch(0.86_0.02_260)]",
 ]
 
 /** Takes everyone in the ledger, so that each person keeps their own color. */
 export function PersonAvatar({
 	people,
 	id,
-	size,
+	size = "default",
+	className,
 }: {
 	people: Person[]
 	id: string
 	size?: "xs" | "sm" | "default" | "lg"
+	className?: string
 }) {
 	const index = people.findIndex(p => p.id === id)
 	const name = people[index]?.name ?? "?"
-	const words = name.split(/\s+/)
+	const words = name.trim().split(/\s+/).filter(Boolean)
+	const initials =
+		words
+			.slice(0, 2)
+			.map(w => [...w][0])
+			.join("")
+			.toUpperCase() || "?"
+
+	const sizeClass = {
+		xs: "size-5 text-[0.625rem]",
+		sm: "size-7 text-xs",
+		default: "size-9 text-[0.8125rem]",
+		lg: "size-10 text-sm",
+	}[size]
 
 	return (
-		<Avatar
-			size={size === "xs" ? "sm" : size}
-			title={name}
-			className={cn(size === "xs" && "size-4!")}
-		>
+		<Avatar title={name} className={cn("after:border-0", sizeClass, className)}>
 			<AvatarFallback
 				className={cn(
-					"font-medium text-white group-data-[size=sm]/avatar:text-[0.625rem]",
-					size === "xs" && "text-[0.5rem]!",
-					COLORS[index % COLORS.length],
+					"font-pill-strong select-none",
+					sizeClass,
+					AVATAR_STYLES[Math.max(index, 0) % AVATAR_STYLES.length],
 				)}
 			>
-				{words
-					.slice(0, 2)
-					.map(w => [...w][0])
-					.join("")
-					.toUpperCase()}
+				{initials}
 			</AvatarFallback>
 		</Avatar>
 	)
 }
 
-export function PeopleStack({
-	people,
-	ids,
-	size = "sm",
-	max = 5,
-}: {
-	people: Person[]
-	ids: string[]
-	size?: "xs" | "sm"
-	max?: number
-}) {
-	const shown = ids.length > max ? ids.slice(0, max - 1) : ids
-
-	return (
-		<span className="flex shrink-0 items-center gap-0.5">
-			{shown.map(id => (
-				<PersonAvatar key={id} people={people} id={id} size={size} />
-			))}
-			{ids.length > shown.length && (
-				<span className="text-xs text-muted-foreground">+{ids.length - shown.length}</span>
-			)}
-		</span>
-	)
-}
-
-export function PersonPicker({
+/** Grouped form row backed by a native select so any group size stays one clean line. */
+export function PersonSelect({
 	people,
 	value,
 	onChange,
 	label,
+	me,
+	placeholder = "Choose person",
+	required,
 }: {
 	people: Person[]
 	value: string
 	onChange: (id: string) => void
 	label: string
+	me?: string
+	placeholder?: string
+	required?: boolean
 }) {
+	const selected = people.find(p => p.id === value)
+
 	return (
-		<ToggleGroup
-			type="single"
-			variant="outline"
-			className="w-full flex-wrap"
-			aria-label={label}
-			value={value}
-			onValueChange={id => id && onChange(id)}
-		>
-			{people.map(person => (
-				<ToggleGroupItem
-					key={person.id}
-					value={person.id}
-					className="max-w-full rounded-full pr-3 pl-1.5 data-[state=on]:border-primary data-[state=on]:bg-primary/15"
-				>
-					<PersonAvatar people={people} id={person.id} size="sm" />
-					<span className="truncate">{person.name}</span>
-				</ToggleGroupItem>
-			))}
-		</ToggleGroup>
+		<div className="relative flex min-h-14 items-center justify-between gap-3 px-4 transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary has-focus-visible:bg-secondary/60 has-focus-visible:ring-2 has-focus-visible:ring-ring/40 has-focus-visible:ring-inset">
+			<span className="font-detail shrink-0 text-sm text-muted-foreground">{label}</span>
+			<span className="flex min-w-0 items-center gap-2">
+				{selected ? (
+					<>
+						<PersonAvatar people={people} id={selected.id} size="sm" />
+						<span className="font-row truncate text-[0.9375rem]">
+							{selected.id === me ? `${selected.name} (you)` : selected.name}
+						</span>
+					</>
+				) : (
+					<span className="font-detail text-[0.9375rem] text-muted-foreground">
+						{placeholder}
+					</span>
+				)}
+				<ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+			</span>
+			<select
+				aria-label={label}
+				required={required}
+				value={value}
+				onChange={event => onChange(event.target.value)}
+				className="absolute inset-0 size-full cursor-pointer opacity-0"
+			>
+				{!value && <option value="">{placeholder}</option>}
+				{people.map(person => (
+					<option key={person.id} value={person.id}>
+						{person.id === me ? `${person.name} (you)` : person.name}
+					</option>
+				))}
+			</select>
+		</div>
 	)
 }

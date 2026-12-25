@@ -1,9 +1,8 @@
-import { ArrowRight } from "lucide-react"
 import { Link } from "react-router"
-import { Page, Section } from "@/components/page"
+import { HeroMoney } from "@/components/money"
+import { Group, Page, Section } from "@/components/page"
 import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
-import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
 import { balancesOf, inLedgerCurrency, settle, sharesOf } from "~/ledger"
@@ -12,8 +11,9 @@ import { CURRENCIES, formatMoney, toDecimalText } from "~/money"
 export function Balances() {
 	const { ledger, me } = useLedger()
 	const balances = balancesOf(ledger)
+	const myBalance = balances[me] ?? 0
 	const money = (amount: number) => formatMoney(amount, ledger.currency)
-	const name = (id: string) => ledger.people.find(p => p.id === id)!.name
+	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
 
 	const isMine = (p: { from_id: string; to_id: string }) => p.from_id === me || p.to_id === me
 	const payments = settle(balances).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
@@ -28,111 +28,132 @@ export function Balances() {
 	)
 
 	return (
-		<Page title="Settle up" back={`/ledgers/${ledger.id}`}>
-			<div className="flex flex-col items-center gap-1 rounded-2xl bg-muted/50 p-6">
-				<div className="text-muted-foreground">
-					{balances[me]! > 0
+		<Page title="Balances" back={`/ledgers/${ledger.id}`}>
+			<div className="flex flex-col gap-0.5 pt-1">
+				<div
+					className={cn(
+						"font-row text-sm",
+						myBalance > 0 && "text-positive",
+						myBalance < 0 && "text-negative",
+						myBalance === 0 && "font-detail text-muted-foreground",
+					)}
+				>
+					{myBalance > 0
 						? "You're owed"
-						: balances[me]! < 0
+						: myBalance < 0
 							? "You owe"
 							: "You're settled up"}
 				</div>
-				<div
-					className={cn(
-						"text-4xl font-semibold",
-						balances[me]! > 0 && "text-positive",
-						balances[me]! < 0 && "text-negative",
-					)}
-				>
-					{money(Math.abs(balances[me]!))}
-				</div>
+				<HeroMoney amount={myBalance} currency={ledger.currency} size="md" />
 			</div>
 
-			<Section title="How to settle up">
-				{payments.length ? (
-					<ItemGroup className="gap-2">
-						{payments.map(payment => (
-							<Item key={`${payment.from_id}${payment.to_id}`} variant="muted">
-								<div className="flex items-center gap-1">
-									<PersonAvatar people={ledger.people} id={payment.from_id} />
-									<ArrowRight className="size-4 text-muted-foreground" />
-									<PersonAvatar people={ledger.people} id={payment.to_id} />
-								</div>
-								<ItemContent className="min-w-0">
-									<ItemTitle className="text-base">
-										{money(payment.amount)}
-									</ItemTitle>
-									<ItemDescription>
-										{payment.from_id === me
-											? `You pay ${name(payment.to_id)}`
-											: `${name(payment.from_id)} pays ${payment.to_id === me ? "you" : name(payment.to_id)}`}
-									</ItemDescription>
-								</ItemContent>
-								<Button variant={isMine(payment) ? "default" : "outline"} asChild>
-									<Link
-										to={`/ledgers/${ledger.id}/transfers/new?${new URLSearchParams(
-											{
-												title: "Settle up",
-												from: payment.from_id,
-												to: payment.to_id,
-												amount: toDecimalText(
-													payment.amount,
-													CURRENCIES[ledger.currency],
-												),
-											},
-										)}`}
-									>
-										Mark paid
-									</Link>
-								</Button>
-							</Item>
-						))}
-					</ItemGroup>
-				) : (
-					<p>Everyone is settled up 🎉</p>
-				)}
-			</Section>
-
-			<Section title="Balances">
-				<div className="flex flex-col divide-y rounded-lg bg-muted/50 px-3">
+			<Section title="Everyone">
+				<Group>
 					{ledger.people
-						.toSorted((a, b) => balances[b.id]! - balances[a.id]!)
-						.map(person => (
-							<div key={person.id} className="flex items-center gap-3 py-2.5">
-								<PersonAvatar people={ledger.people} id={person.id} />
-								<div className="min-w-0 flex-1 truncate">
-									{person.name}
-									{person.id === me && (
-										<span className="text-muted-foreground"> (you)</span>
-									)}
-								</div>
+						.toSorted((a, b) => (balances[b.id] ?? 0) - (balances[a.id] ?? 0))
+						.map(person => {
+							const amount = balances[person.id] ?? 0
+							return (
 								<div
-									className={cn(
-										"font-medium",
-										balances[person.id]! > 0 && "text-positive",
-										balances[person.id]! < 0 && "text-negative",
-									)}
+									key={person.id}
+									className="flex min-h-14 items-center gap-3 px-4 py-2.5"
 								>
-									{balances[person.id]! > 0 && "+"}
-									{money(balances[person.id]!)}
+									<PersonAvatar people={ledger.people} id={person.id} />
+									<div className="font-row min-w-0 flex-1 truncate text-[0.9375rem]">
+										{person.name}
+										{person.id === me && (
+											<span className="font-detail text-muted-foreground">
+												{" "}
+												(you)
+											</span>
+										)}
+									</div>
+									<div
+										className={cn(
+											"font-row tnum shrink-0 text-[0.9375rem]",
+											amount > 0 && "text-positive",
+											amount < 0 && "text-negative",
+											amount === 0 &&
+												"font-detail text-sm text-muted-foreground",
+										)}
+									>
+										{amount === 0
+											? "Settled"
+											: `${amount > 0 ? "+" : "−"}${money(Math.abs(amount))}`}
+									</div>
 								</div>
-							</div>
-						))}
-				</div>
+							)
+						})}
+				</Group>
 			</Section>
 
-			<Section title="Total spending">
-				<div className="grid grid-cols-2 gap-2">
-					{[
-						["Group", spent.group],
-						["You", spent.me],
-					].map(([label, amount]) => (
-						<div key={label} className="rounded-lg bg-muted/50 p-3">
-							<div className="text-sm text-muted-foreground">{label}</div>
-							<div className="text-lg font-medium">{money(amount as number)}</div>
-						</div>
-					))}
-				</div>
+			<Section title="Spending">
+				<Group inset="flush">
+					<div className="flex min-h-13 items-center justify-between gap-3 px-4 py-3">
+						<span className="font-detail text-sm text-muted-foreground">
+							Group total
+						</span>
+						<span className="font-row tnum text-[0.9375rem]">{money(spent.group)}</span>
+					</div>
+					<div className="flex min-h-13 items-center justify-between gap-3 px-4 py-3">
+						<span className="font-detail text-sm text-muted-foreground">
+							Your share
+						</span>
+						<span className="font-row tnum text-[0.9375rem]">{money(spent.me)}</span>
+					</div>
+				</Group>
+			</Section>
+
+			<Section title="Settle everything">
+				{payments.length ? (
+					<>
+						<p className="font-detail px-0.5 text-sm text-muted-foreground">
+							Suggested payments to clear everyone. You may pay someone you don't owe
+							directly.
+						</p>
+						<Group>
+							{payments.map(payment => (
+								<div
+									key={`${payment.from_id}-${payment.to_id}`}
+									className="flex min-h-16 items-center gap-3 px-4 py-3"
+								>
+									<PersonAvatar people={ledger.people} id={payment.from_id} />
+									<div className="min-w-0 flex-1">
+										<div className="font-row break-words text-[0.9375rem] leading-snug">
+											{payment.from_id === me
+												? `You pay ${name(payment.to_id)}`
+												: `${name(payment.from_id)} pays ${payment.to_id === me ? "you" : name(payment.to_id)}`}
+										</div>
+										<div className="font-detail tnum text-[0.8125rem] text-muted-foreground">
+											{money(payment.amount)}
+										</div>
+									</div>
+									<Button variant="tint" size="sm" asChild>
+										<Link
+											to={`/ledgers/${ledger.id}/transfers/new?${new URLSearchParams(
+												{
+													title: "Settle up",
+													from: payment.from_id,
+													to: payment.to_id,
+													amount: toDecimalText(
+														payment.amount,
+														CURRENCIES[ledger.currency],
+													),
+												},
+											)}`}
+										>
+											Settle
+										</Link>
+									</Button>
+								</div>
+							))}
+						</Group>
+					</>
+				) : (
+					<p className="font-detail px-0.5 text-sm text-muted-foreground">
+						Everyone is settled up.
+					</p>
+				)}
 			</Section>
 		</Page>
 	)
