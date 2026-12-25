@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query"
-import { Eye, EyeOff, Link2, Plus, X } from "lucide-react"
+import { Bot, Eye, EyeOff, Link2, Plus, X } from "lucide-react"
 import { useRef, useState } from "react"
 import { useNavigate, useOutletContext } from "react-router"
 import { toast } from "sonner"
@@ -102,6 +102,20 @@ export function LedgerForm() {
 					>
 						<span>Copy invite link</span>
 						<Link2 className="size-4 shrink-0" />
+					</button>
+					{/* The same link for every ledger: Claude adds this one with add_ledger and its password */}
+					<button
+						type="button"
+						className="font-row flex min-h-14 w-full items-center justify-between gap-3 px-4 text-[0.9375rem] text-tint-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
+						onClick={() =>
+							navigator.clipboard.writeText(`${location.origin}/api/mcp`).then(
+								() => toast.success("Claude connector link copied"),
+								() => toast.error("Couldn't copy the connector link"),
+							)
+						}
+					>
+						<span>Copy Claude connector link</span>
+						<Bot className="size-4 shrink-0" />
 					</button>
 				</Group>
 			)}

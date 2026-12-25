@@ -25,3 +25,7 @@ export async function checkPassword(password: string, hash: string) {
 }
 
 export const newAccessKey = () => crypto.getRandomValues(new Uint8Array(32)).toHex()
+
+/** Keyring secrets are long and random, so one unsalted hash is enough to keep them out of the database. */
+export const hashKey = async (key: string) =>
+	new Uint8Array(await crypto.subtle.digest("SHA-256", encode(key))).toHex()

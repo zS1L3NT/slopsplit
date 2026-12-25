@@ -8,7 +8,7 @@ export default defineConfig({
 		observability: { enabled: true },
 		assets: {
 			notFoundHandling: "single-page-application",
-			runWorkerFirst: ["/api/*"],
+			runWorkerFirst: ["/api/*", "/.well-known/*"],
 		},
 		env: {
 			DB: bindings.d1({

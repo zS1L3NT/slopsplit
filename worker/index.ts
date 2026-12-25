@@ -10,7 +10,10 @@ import {
 	transferInput,
 	unlockInput,
 } from "~/schemas"
-import { checkPassword, hashPassword, newAccessKey } from "./passwords"
+import { bumpVersion, deleteImage, loadLedger, saveRecord, saveTransfer, upsert } from "./ledgers"
+import { handleMcp } from "./mcp"
+import { oauth } from "./oauth"
+import { checkPassword, hashKey, hashPassword, newAccessKey } from "./passwords"
 
 const COOKIE = "ledger_"
 const LEDGER = "/ledgers/:ledgerId{[0-9a-f-]{36}}"
@@ -23,9 +26,11 @@ type AppEnv = {
 	}
 }
 
-const app = new Hono<AppEnv>().basePath("/api")
+// OAuth metadata has to sit at the root, the rest under /api. The error handler comes
+// first so the clone `basePath` makes shares it.
+const root = new Hono<AppEnv>()
 
-app.onError((error, c) => {
+root.onError((error, c) => {
 	if (error instanceof HTTPException) return c.json({ error: error.message }, error.status)
 	if (error instanceof z.ZodError) {
 		return c.json({ error: error.issues[0]?.message ?? "Invalid data" }, 400)
@@ -38,6 +43,10 @@ app.onError((error, c) => {
 	console.error(error)
 	return c.json({ error: "Something went wrong" }, 500)
 })
+
+root.route("/", oauth)
+
+const app = root.basePath("/api")
 
 /** Only the ledgers this browser has unlocked. */
 app.get("/ledgers", async c => {
@@ -107,6 +116,27 @@ app.post(`${LEDGER}/unlock`, async c => {
 	return unlock(c, c.req.param("ledgerId"), password)
 })
 
+// MCP clients sign in with OAuth and get a token that names a keyring of ledgers, with no
+// account behind it. Stateless, so every request builds its own server and GET has no stream.
+app.on(["GET", "DELETE"], "/mcp", c => c.body(null, 405))
+app.post("/mcp", async c => {
+	const token = c.req.header("authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]
+	if (!token) {
+		const { origin } = new URL(c.req.url)
+		c.header(
+			"www-authenticate",
+			`Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp"`,
+		)
+		throw new HTTPException(401, { message: "Connect through OAuth first" })
+	}
+
+	// Ledgers are only ever added through the add_ledger tool, with their password
+	return handleMcp(c.req.raw, c.env.DB, await hashKey(token), async (ledgerId, password) => {
+		await limitTries(c)
+		return checkLedgerPassword(c, ledgerId, unlockInput.parse({ password }).password)
+	})
+})
+
 // Every ledger route below needs that ledger's cookie
 app.use(`${LEDGER}/*`, async (c, next) => {
 	const ledgerId = c.req.param("ledgerId")!
@@ -125,8 +155,6 @@ app.use(`${LEDGER}/*`, async (c, next) => {
 })
 
 app.get(LEDGER, async c => {
-	const { ledgerId } = c.req.param()
-
 	// Phones poll this route, so an unchanged ledger costs one row and no body
 	const { version, access_key, ...rest } = c.get("ledger")
 	const etag = `"${c.env.VERSION.id}-${version}"`
@@ -134,30 +162,7 @@ app.get(LEDGER, async c => {
 	c.header("cache-control", "private, no-cache")
 	if (c.req.header("if-none-match")?.replace("W/", "") === etag) return c.body(null, 304)
 
-	const [people, records, splits, transfers] = await c.env.DB.batch<Record<string, unknown>>(
-		[
-			"SELECT id, name FROM people WHERE ledger_id = ? ORDER BY position",
-			"SELECT * FROM records WHERE ledger_id = ?",
-			`SELECT record_splits.* FROM record_splits
-			JOIN records ON records.id = record_splits.record_id
-			WHERE records.ledger_id = ?`,
-			"SELECT * FROM transfers WHERE ledger_id = ?",
-		].map(sql => c.env.DB.prepare(sql).bind(ledgerId)),
-	)
-
-	const splitsByRecord = Map.groupBy(splits!.results, s => s.record_id)
-	return c.json({
-		...rest,
-		people: people!.results,
-		records: records!.results.map(({ ledger_id, ...record }) => ({
-			...record,
-			splits: (splitsByRecord.get(record.id) ?? []).map(({ person_id, value }) => ({
-				person_id,
-				value,
-			})),
-		})),
-		transfers: transfers!.results.map(({ ledger_id, ...transfer }) => transfer),
-	})
+	return c.json(await loadLedger(c.env.DB, rest))
 })
 
 app.put(LEDGER, async c => {
@@ -207,45 +212,13 @@ app.put(LEDGER, async c => {
 
 app.put(`${LEDGER}/records/:id{[0-9a-f-]{36}}`, async c => {
 	const { ledgerId, id } = c.req.param()
-	const { splits, ...record } = recordInput.parse(await c.req.json())
-
-	await checkNotElsewhere(c, "records", id)
-	await checkBelongs(c, "people", [record.payer_id, ...splits.map(s => s.person_id)])
-	await checkBelongs(c, "images", [record.image_id])
-
-	await c.env.DB.batch([
-		deleteImage(c.env.DB, "records", ledgerId, id, record.image_id),
-		upsert(c.env.DB, "records", { id, ledger_id: ledgerId, ...record, created_at: Date.now() }),
-		c.env.DB.prepare("DELETE FROM record_splits WHERE record_id = ?").bind(id),
-		...splits.map(split =>
-			c.env.DB.prepare(
-				"INSERT INTO record_splits (record_id, person_id, value) VALUES (?, ?, ?)",
-			).bind(id, split.person_id, split.value),
-		),
-		bumpVersion(c.env.DB, ledgerId),
-	])
+	await saveRecord(c.env.DB, ledgerId, id, recordInput.parse(await c.req.json()))
 	return c.body(null, 204)
 })
 
 app.put(`${LEDGER}/transfers/:id{[0-9a-f-]{36}}`, async c => {
 	const { ledgerId, id } = c.req.param()
-	const transfer = transferInput.parse(await c.req.json())
-
-	await checkNotElsewhere(c, "transfers", id)
-	await checkBelongs(c, "people", [transfer.from_id, transfer.to_id])
-	await checkBelongs(c, "records", [transfer.record_id])
-	await checkBelongs(c, "images", [transfer.image_id])
-
-	await c.env.DB.batch([
-		deleteImage(c.env.DB, "transfers", ledgerId, id, transfer.image_id),
-		upsert(c.env.DB, "transfers", {
-			id,
-			ledger_id: ledgerId,
-			...transfer,
-			created_at: Date.now(),
-		}),
-		bumpVersion(c.env.DB, ledgerId),
-	])
+	await saveTransfer(c.env.DB, ledgerId, id, transferInput.parse(await c.req.json()))
 	return c.body(null, 204)
 })
 
@@ -304,22 +277,29 @@ async function limitTries(c: Context<AppEnv>) {
 }
 
 async function unlock(c: Context<AppEnv>, ledgerId: string, password: string) {
+	const { access_key } = await checkLedgerPassword(c, ledgerId, password)
+	setAccessCookie(c, ledgerId, access_key)
+	return c.body(null, 204)
+}
+
+async function checkLedgerPassword(c: Context<AppEnv>, ledgerId: string, password: string) {
 	const ledger = await c.env.DB.prepare(
-		"SELECT password_hash, access_key FROM ledgers WHERE id = ?",
+		"SELECT id, title, icon, currency, password_hash, access_key FROM ledgers WHERE id = ?",
 	)
 		.bind(ledgerId)
-		.first<{ password_hash: string | null; access_key: string | null }>()
+		.first<
+			Omit<LedgerSummary, "people"> & {
+				password_hash: string | null
+				access_key: string | null
+			}
+		>()
 	if (!ledger) throw new HTTPException(404, { message: "This ledger doesn't exist" })
-	if (
-		!ledger.access_key ||
-		!ledger.password_hash ||
-		!(await checkPassword(password, ledger.password_hash))
-	) {
+	const { password_hash, access_key, ...summary } = ledger
+	if (!access_key || !password_hash || !(await checkPassword(password, password_hash))) {
 		throw new HTTPException(401, { message: "Wrong password" })
 	}
 
-	setAccessCookie(c, ledgerId, ledger.access_key)
-	return c.body(null, 204)
+	return { ...summary, access_key }
 }
 
 function setAccessCookie(c: Context<AppEnv>, ledgerId: string, accessKey: string) {
@@ -332,69 +312,4 @@ function setAccessCookie(c: Context<AppEnv>, ledgerId: string, accessKey: string
 	})
 }
 
-/** Column names come from the schemas in `shared`, never from the request. */
-function upsert(db: D1Database, table: string, row: Record<string, string | number | null>) {
-	const columns = Object.keys(row)
-	const updates = columns.filter(c => !["id", "ledger_id", "created_at"].includes(c))
-
-	return db
-		.prepare(
-			`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})
-			ON CONFLICT (id) DO UPDATE SET ${updates.map(c => `${c} = excluded.${c}`).join(", ")}
-			WHERE ${table}.ledger_id = excluded.ledger_id`,
-		)
-		.bind(...Object.values(row))
-}
-
-function bumpVersion(db: D1Database, ledgerId: string) {
-	return db.prepare("UPDATE ledgers SET version = version + 1 WHERE id = ?").bind(ledgerId)
-}
-
-/** Deletes an entry's current image, unless it's the one being kept. */
-function deleteImage(
-	db: D1Database,
-	table: "records" | "transfers",
-	ledgerId: string,
-	id: string,
-	keepId: string | null,
-) {
-	return db
-		.prepare(
-			`DELETE FROM images WHERE id IS NOT ?
-			AND id = (SELECT image_id FROM ${table} WHERE id = ? AND ledger_id = ?)`,
-		)
-		.bind(keepId, id, ledgerId)
-}
-
-/** Ids come from the client, so one could name an entry in another ledger. */
-async function checkNotElsewhere(c: Context<AppEnv>, table: "records" | "transfers", id: string) {
-	const ledgerId = await c.env.DB.prepare(`SELECT ledger_id FROM ${table} WHERE id = ?`)
-		.bind(id)
-		.first<string>("ledger_id")
-	if (ledgerId && ledgerId !== c.req.param("ledgerId")) {
-		throw new HTTPException(409, { message: "This belongs to another ledger" })
-	}
-}
-
-async function checkBelongs(
-	c: Context<AppEnv>,
-	table: "people" | "records" | "images",
-	ids: (string | null)[],
-) {
-	const unique = [...new Set(ids.filter(id => id !== null))]
-	if (!unique.length) return
-
-	const count = await c.env.DB.prepare(
-		`SELECT count(*) AS count FROM ${table}
-		WHERE ledger_id = ? AND id IN (SELECT value FROM json_each(?))`,
-	)
-		.bind(c.req.param("ledgerId"), JSON.stringify(unique))
-		.first<number>("count")
-	if (count !== unique.length) {
-		throw new HTTPException(409, {
-			message: "Someone changed this ledger, reload and try again",
-		})
-	}
-}
-
-export default app
+export default root
