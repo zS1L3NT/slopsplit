@@ -10,7 +10,6 @@ Pull requests are the costlier mistake: a PR number is permanent and cannot be t
 
 ## Commits
 
-- **Signed only.** Commit with `git commit -S` using the GPG key. Before the first commit, confirm `git config gpg.format` is unset or `openpgp` and `git config user.signingkey` names a key listed by `gpg --list-secret-keys`. With no GPG key, or if signing fails, leave the changes uncommitted and tell the user. Never pass `--no-gpg-sign` or disable `commit.gpgsign`.
 - **Your lines only.** Other agents edit this working tree in parallel, so stage only the lines this thread changed. Stage whole files only when every change in them is yours; for mixed files, stage just your hunks with `git apply --cached <patch>`. Confirm `git diff --cached` before committing. Never use `git add -A`, `git add .`, or `git commit -a`.
 - **Format:** plain Conventional Commits (`type(scope): subject` or `type: subject`), lowercase after the colon.
 
