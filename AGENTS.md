@@ -1,0 +1,23 @@
+# slopsplit
+
+Splits shared costs between friends. One Cloudflare Worker serves a React app and its API, with D1 behind it.
+
+- `src/`: the React app. Pages in `src/pages`, shadcn components in `src/components/ui`.
+- `worker/`: the API, under `/api`.
+- `shared/`: schemas, currencies, balances and splitting, used by both. Money logic goes here, with tests.
+- `migrations/`: D1 migrations. Never edit one that has been applied, add a new one.
+
+## Rules
+
+- Code style lives in `STYLE.md`: read it before writing code, and add new style rules there.
+- Commit, branch, and pull request rules live in `COMMIT.md`: read it before any commit, branch, or PR.
+- Amounts are integers in the currency's smallest unit. Convert or divide them only with `shared/money.ts`, so that splits always add up to the total.
+- A transfer linked to a record shows on that record's page, not in the main list, but still counts towards balances.
+- Each ledger has its own password, and no login covers the whole app. Every route under a ledger needs that ledger's cookie, so add new ones below the check in `worker/index.ts`.
+- Use the `cf` CLI, not Wrangler. Config is in `cloudflare.config.ts`.
+
+## Commands
+
+- `bun run migrate --local`, then `bun run dev`: run locally.
+- `bun run test`, `bun run lint`, `bun run build`: check a change.
+- `bun run deploy`: build, migrate and publish. Needs `cf auth login`.

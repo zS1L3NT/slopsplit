@@ -1,0 +1,94 @@
+import { QueryClient, queryOptions } from "@tanstack/react-query"
+import type {
+	Ledger,
+	LedgerInput,
+	LedgerSummary,
+	NewLedgerInput,
+	RecordInput,
+	TransferInput,
+} from "~/schemas"
+
+class ApiError extends Error {
+	status: number
+
+	constructor(status: number, message: string) {
+		super(message)
+		this.status = status
+	}
+}
+
+export const queryClient = new QueryClient({
+	defaultOptions: {
+		queries: {
+			retry: (count, error) =>
+				!(error instanceof ApiError && error.status < 500) && count < 3,
+		},
+	},
+})
+
+async function request(method: string, path: string, body?: string) {
+	const response = await fetch(`/api${path}`, { method, body }).catch(() => {
+		throw new Error("Can't reach the server, check your connection")
+	})
+	if (response.ok) return response
+
+	const { error } = await response.json().catch(() => ({ error: "Something went wrong" }))
+	throw new ApiError(response.status, error)
+}
+
+export const ledgersQuery = queryOptions({
+	queryKey: ["ledgers"],
+	queryFn: async (): Promise<LedgerSummary[]> => (await request("GET", "/ledgers")).json(),
+})
+
+/** Null when this browser hasn't given the ledger's password, or it has changed since. */
+export const ledgerQuery = (id: string) =>
+	queryOptions({
+		queryKey: ["ledgers", id],
+		queryFn: async (): Promise<Ledger | null> => {
+			try {
+				return await (await request("GET", `/ledgers/${id}`)).json()
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 401) return null
+				throw error
+			}
+		},
+		// Picks up what friends add. Polling pauses while the tab is hidden.
+		refetchInterval: query => (query.state.data === null ? false : 5000),
+	})
+
+export async function unlockLedger(id: string, password: string) {
+	await request("POST", `/ledgers/${id}/unlock`, JSON.stringify({ password }))
+	await queryClient.invalidateQueries(ledgersQuery)
+}
+
+export async function createLedger(input: NewLedgerInput) {
+	await request("POST", "/ledgers", JSON.stringify(input))
+	await queryClient.invalidateQueries(ledgersQuery)
+}
+
+export async function saveLedger(id: string, input: LedgerInput) {
+	await request("PUT", `/ledgers/${id}`, JSON.stringify(input))
+	await queryClient.invalidateQueries(ledgersQuery)
+}
+
+export async function saveRecord(ledgerId: string, id: string, input: RecordInput) {
+	await request("PUT", `/ledgers/${ledgerId}/records/${id}`, JSON.stringify(input))
+	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
+}
+
+export async function saveTransfer(ledgerId: string, id: string, input: TransferInput) {
+	await request("PUT", `/ledgers/${ledgerId}/transfers/${id}`, JSON.stringify(input))
+	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
+}
+
+export async function deleteEntry(ledgerId: string, table: "records" | "transfers", id: string) {
+	await request("DELETE", `/ledgers/${ledgerId}/${table}/${id}`)
+	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
+}
+
+export async function uploadImage(ledgerId: string, id: string, data: string) {
+	await request("PUT", `/ledgers/${ledgerId}/images/${id}`, data)
+}
+
+export const imageUrl = (ledgerId: string, id: string) => `/api/ledgers/${ledgerId}/images/${id}`

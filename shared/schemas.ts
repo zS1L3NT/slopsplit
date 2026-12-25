@@ -1,0 +1,88 @@
+import { z } from "zod"
+import { CURRENCY_CODES } from "./money"
+
+const id = z.uuid()
+const title = z.string().trim().min(1, "Add a title").max(80)
+const icon = z.string().min(1).max(32)
+const currency = z.enum(CURRENCY_CODES)
+// Phones add spaces and spell accents or Hangul differently, so both are evened out
+const password = z.string().normalize().trim().max(200)
+const newPassword = password.min(4, "Use at least 4 characters for the password")
+
+const entry = {
+	title,
+	icon,
+	amount: z.int().positive().max(1e12),
+	currency,
+	rate: z.number().positive(),
+	date: z.iso.date(),
+	time: z
+		.string()
+		.regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+		.nullable(),
+}
+
+export const SPLIT_MODES = ["amount", "percent", "shares"] as const
+
+export const PERCENT_DECIMALS = 2
+export const FULL_PERCENT = 100 * 10 ** PERCENT_DECIMALS
+
+export const ledgerInput = z.object({
+	title,
+	icon,
+	currency,
+	people: z
+		.array(z.object({ id, name: z.string().trim().min(1).max(40) }))
+		.min(2, "Add at least 2 people")
+		.max(50),
+	// Left out to keep the current one
+	password: newPassword.optional(),
+})
+
+export const newLedgerInput = ledgerInput.extend({ password: newPassword, id })
+
+export const unlockInput = z.object({ password })
+
+export const recordInput = z
+	.object({
+		type: z.enum(["expense", "income"]),
+		...entry,
+		payer_id: id,
+		split_mode: z.enum(SPLIT_MODES),
+		splits: z.array(z.object({ person_id: id, value: z.int().positive().max(1e12) })).min(1),
+		image_id: id.nullable(),
+	})
+	.refine(r => new Set(r.splits.map(s => s.person_id)).size === r.splits.length, {
+		error: "Someone is in the split twice",
+	})
+	.refine(
+		r => {
+			const sum = r.splits.reduce((acc, s) => acc + s.value, 0)
+			if (r.split_mode === "amount") return sum === r.amount
+			if (r.split_mode === "percent") return sum === FULL_PERCENT
+			return true
+		},
+		{ error: "The split doesn't add up to the total" },
+	)
+
+export const transferInput = z
+	.object({
+		...entry,
+		from_id: id,
+		to_id: id,
+		record_id: id.nullable(),
+		image_id: id.nullable(),
+	})
+	.refine(t => t.from_id !== t.to_id, { error: "Pick two different people" })
+
+export type LedgerInput = z.infer<typeof ledgerInput>
+export type NewLedgerInput = z.infer<typeof newLedgerInput>
+export type RecordInput = z.infer<typeof recordInput>
+export type TransferInput = z.infer<typeof transferInput>
+
+export type SplitMode = (typeof SPLIT_MODES)[number]
+export type Person = LedgerInput["people"][number]
+export type LedgerSummary = Omit<LedgerInput, "password"> & { id: string }
+export type LedgerRecord = RecordInput & { id: string; created_at: number }
+export type Transfer = TransferInput & { id: string; created_at: number }
+export type Ledger = LedgerSummary & { records: LedgerRecord[]; transfers: Transfer[] }
