@@ -242,7 +242,9 @@ app.put(LEDGER, async c => {
 
 app.put(`${LEDGER}/records/:id{[0-9a-f-]{36}}`, async c => {
 	const { ledgerId, id } = c.req.param()
-	await saveRecord(c.env.DB, callerOf(c), ledgerId, id, recordInput.parse(await c.req.json()))
+	const body = await c.req.json()
+	const { expected = null } = z.object({ expected: recordInput.nullish() }).parse(body)
+	await saveRecord(c.env.DB, callerOf(c), ledgerId, id, recordInput.parse(body), expected)
 	return c.body(null, 204)
 })
 
