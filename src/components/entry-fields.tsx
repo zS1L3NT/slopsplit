@@ -12,20 +12,9 @@ import { toDate, toTime } from "@/lib/dates"
 import { compressImage } from "@/lib/images"
 import { useEdits } from "@/lib/use-edits"
 import { cn } from "@/lib/utils"
-import { CURRENCIES, type Currency, convert, formatMoney, parseDecimal } from "~/money"
+import { CURRENCIES, type Currency, convert, formatMoney, parseDecimal, parseRate } from "~/money"
 import { fetchRate } from "~/rates"
 import type { Ledger, LedgerRecord, Settlement } from "~/schemas"
-
-function parseRate(text: string) {
-	const cleaned = text.trim().replaceAll(/\s+/g, "")
-	if (!cleaned) return null
-	const normalized =
-		!cleaned.includes(".") && cleaned.match(/,/g)?.length === 1
-			? cleaned.replace(",", ".")
-			: cleaned.replaceAll(",", "")
-	const n = Number(normalized)
-	return Number.isFinite(n) && n > 0 ? n : null
-}
 
 function formatInputAmount(amount: number, currency: Currency) {
 	const decimals = CURRENCIES[currency]
@@ -173,7 +162,19 @@ export function EntryFields({
 						draft.amount.length > 11 ? "text-[1.75rem]" : "text-[2.75rem]",
 					)}
 					value={draft.amount}
-					onChange={event => update({ amount: event.target.value })}
+					onChange={event => {
+						const { target, nativeEvent } = event
+						// The commas from `onBlur` are in the wrong place once a digit is added or
+						// deleted, so "1,234" without its last digit would be 1.23
+						const isPasted = (nativeEvent as InputEvent).inputType === "insertFromPaste"
+						if (!isPasted && /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(draft.amount)) {
+							const end = target.selectionStart ?? target.value.length
+							const caret = target.value.slice(0, end).replaceAll(",", "").length
+							target.value = target.value.replaceAll(",", "")
+							target.setSelectionRange(caret, caret)
+						}
+						update({ amount: target.value })
+					}}
 					onBlur={() => {
 						if (amount) update({ amount: formatInputAmount(amount, draft.currency) })
 					}}

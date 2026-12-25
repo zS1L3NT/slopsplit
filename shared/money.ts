@@ -53,11 +53,28 @@ export function parseDecimal(text: string, decimals: number) {
 		}
 	}
 
+	// Commas anywhere else could mean a different amount, so they aren't just dropped
+	if (normalized.includes(",") && !/^[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(normalized)) return null
+
 	const match = normalized.replaceAll(",", "").match(/^(\d*)(?:\.(\d*))?$/)
 	const [, whole = "", fraction = ""] = match ?? []
 	if ((!whole && !fraction) || fraction.length > decimals) return null
 
-	return Number(whole + fraction.padEnd(decimals, "0"))
+	const value = Number(whole + fraction.padEnd(decimals, "0"))
+	return Number.isSafeInteger(value) ? value : null
+}
+
+/**
+ * Reads a typed exchange rate. "1,400" is a thousand, as it is in amounts, and "1,4" is a decimal.
+ * Anything that could be read in two ways is null, because a wrong rate is a wrong amount.
+ */
+export function parseRate(text: string) {
+	const cleaned = text.trim().replaceAll(/\s+/g, "")
+	const isGrouped = /^[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(cleaned)
+	if (!isGrouped && !/^\d*[.,]?\d*(e-?\d+)?$/.test(cleaned)) return null
+
+	const rate = Number(isGrouped ? cleaned.replaceAll(",", "") : cleaned.replace(",", "."))
+	return Number.isFinite(rate) && rate > 0 ? rate : null
 }
 
 export function toDecimalText(value: number, decimals: number) {

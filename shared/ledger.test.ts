@@ -13,7 +13,7 @@ import {
 	sharesOf,
 	withDisputed,
 } from "./ledger"
-import { allocate, convert, formatMoney, parseDecimal, toDecimalText } from "./money"
+import { allocate, convert, formatMoney, parseDecimal, parseRate, toDecimalText } from "./money"
 import type { Ledger, LedgerRecord, Settlement } from "./schemas"
 
 const people = ["a", "b", "c"].map(id => ({ id, name: id.toUpperCase() }))
@@ -88,11 +88,27 @@ describe("money", () => {
 		expect(parseDecimal(",50", 2)).toBe(50)
 		expect(parseDecimal(".5", 2)).toBe(50)
 		expect(parseDecimal("12.5", 0)).toBeNull()
+		for (const text of ["12,50", "1,2345", "1,,234", "12,345,6"]) {
+			expect(parseDecimal(text, 0)).toBeNull()
+		}
+		expect(parseDecimal("1,2345", 2)).toBeNull()
+		expect(parseDecimal("0,500", 2)).toBeNull()
 		expect(parseDecimal("12.505", 2)).toBeNull()
 		expect(parseDecimal("", 2)).toBeNull()
 		expect(parseDecimal(".", 2)).toBeNull()
 		expect(parseDecimal("-5", 2)).toBeNull()
 		expect(parseDecimal("abc", 2)).toBeNull()
+	})
+
+	test("reads a typed rate the way amounts are read", () => {
+		expect(parseRate("1,400")).toBe(1400)
+		expect(parseRate("1,076.5")).toBe(1076.5)
+		expect(parseRate("1,234,567")).toBe(1234567)
+		expect(parseRate("1,4")).toBe(1.4)
+		expect(parseRate("0,725")).toBe(0.725)
+		expect(parseRate("0.00093")).toBe(0.00093)
+		for (const text of ["", "0", "-1", "abc", "1.2.3", "1.400,50", "1,2,3", "1,40,000"])
+			expect(parseRate(text)).toBeNull()
 	})
 
 	test("typed text round-trips", () => {
