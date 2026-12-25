@@ -7,7 +7,7 @@ import type {
 	NewLedgerInput,
 	PushSubscriptionInput,
 	RecordInput,
-	TransferInput,
+	SettlementInput,
 } from "~/schemas"
 
 class ApiError extends Error {
@@ -114,12 +114,19 @@ export async function saveRecord(
 	void queryClient.invalidateQueries(ledgerQuery(ledgerId))
 }
 
-export async function saveTransfer(ledgerId: string, id: string, input: TransferInput) {
-	await request("PUT", `/ledgers/${ledgerId}/transfers/${id}`, JSON.stringify(input))
+export async function saveSettlement(ledgerId: string, id: string, input: SettlementInput) {
+	await request("PUT", `/ledgers/${ledgerId}/settlements/${id}`, JSON.stringify(input))
 	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
 }
 
-export async function deleteEntry(ledgerId: string, table: "records" | "transfers", id: string) {
+/** Asks the person who paid to approve removing a settlement, or drops that request. */
+export async function requestRemoval(ledgerId: string, id: string, requested: boolean) {
+	const method = requested ? "PUT" : "DELETE"
+	await request(method, `/ledgers/${ledgerId}/settlements/${id}/removal`)
+	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
+}
+
+export async function deleteEntry(ledgerId: string, table: "records" | "settlements", id: string) {
 	await request("DELETE", `/ledgers/${ledgerId}/${table}/${id}`)
 	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
 }

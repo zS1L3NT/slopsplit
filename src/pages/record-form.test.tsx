@@ -367,7 +367,7 @@ describe("taking someone out of a split", () => {
 		})
 	})
 
-	test("says so when they already settled, and leaves their transfer alone", async () => {
+	test("says so when they already settled, and leaves their settlement alone", async () => {
 		await store(five)
 		await settleShare("Eve", 10000)
 		await openForm()
@@ -377,11 +377,11 @@ describe("taking someone out of a split", () => {
 		expect(await stored()).toMatchObject(five)
 		expect(dialog()).toContain("Already settled ₩10,000")
 		await press("Save anyway")
-		expect((await readLedger()).transfers).toMatchObject([
+		expect((await readLedger()).settlements).toMatchObject([
 			{
 				from_id: idOf("Eve"),
 				amount: 10000,
-				record_id: RECORD,
+				records: [{ record_id: RECORD, amount: 10000 }],
 			},
 		])
 	})
@@ -461,9 +461,8 @@ async function store(input: RecordInput) {
 	expect((await put(input, (await stored()) ?? null)).ok).toBe(true)
 }
 
-/** What "Mark paid" sends for someone's share. */
 async function settleShare(name: string, amount: number) {
-	const reply = await api("PUT", `/ledgers/${LEDGER}/transfers/${crypto.randomUUID()}`, {
+	const reply = await api("PUT", `/ledgers/${LEDGER}/settlements/${crypto.randomUUID()}`, {
 		title: "Cash",
 		icon: "💸",
 		amount,
@@ -473,7 +472,7 @@ async function settleShare(name: string, amount: number) {
 		time: null,
 		from_id: idOf(name),
 		to_id: idOf("Ann"),
-		record_id: RECORD,
+		records: [{ record_id: RECORD, amount }],
 		image_id: null,
 	})
 	expect(reply.ok).toBe(true)

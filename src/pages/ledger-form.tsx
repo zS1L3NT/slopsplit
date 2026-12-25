@@ -37,7 +37,7 @@ export function LedgerForm() {
 	const existingIds = new Set(ledger?.people.map(p => p.id) ?? [])
 	const inUse = new Set([
 		...(ledger?.records.flatMap(r => [r.payer_id, ...r.splits.map(s => s.person_id)]) ?? []),
-		...(ledger?.transfers.flatMap(t => [t.from_id, t.to_id]) ?? []),
+		...(ledger?.settlements.flatMap(t => [t.from_id, t.to_id]) ?? []),
 	])
 
 	const addPerson = () => {

@@ -1,9 +1,9 @@
 import {
 	balancesOf,
+	closedState,
 	inLedgerCurrency,
 	outstandingOf,
 	settledAt,
-	shareSettlement,
 	sharesOf,
 } from "./ledger"
 import type { Ledger, LedgerRecord, RecordInput } from "./schemas"
@@ -83,7 +83,7 @@ export function shareChanges(ledger: Ledger, before: LedgerRecord, edited: Recor
 		const share = old[id] ?? null
 		const left = outstanding[id]
 		const paid = share !== null && left !== undefined ? share - left : 0
-		const isClosed = !!left && shareSettlement(before, id, settled, allSettled) === "settled"
+		const isClosed = !!left && closedState(before, id, settled, allSettled) === "settled"
 
 		if (share === (next[id] ?? null) && !(isMoved && (paid || isClosed))) return []
 		return [{ person_id: id, before: share, after: next[id] ?? null, paid, isClosed }]

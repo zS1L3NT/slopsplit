@@ -12,8 +12,10 @@ Splits shared costs between friends. One Cloudflare Worker serves a React app an
 
 - Code style lives in `STYLE.md`: read it before writing code, and add new style rules there.
 - Commit, branch, and pull request rules live in `COMMIT.md`: read it before any commit, branch, or PR.
+- Call an expense or income a record, and money one person gives another a settlement. Never say payment, in the interface or in code.
 - Amounts are integers in the currency's smallest unit. Convert or divide them only with `shared/money.ts`, so that splits always add up to the total.
-- A transfer linked to a record shows on that record's page, not in the main list, but still counts towards balances.
+- One settlement can cover many records. `settlement_records` holds how much goes to each, in the ledger's currency and negative when it's owed the other way, and those must add up to the settlement. `settlementProblem` in `shared/ledger.ts` checks it.
+- A settlement's money never changes after it's saved. Only the person who paid (`from_id`) can remove it, and anyone else asks them through `requestRemoval`. There are no accounts, so this trusts who the app says is using it.
 - Each ledger has its own password, and no login covers the whole app. Every route under a ledger needs that ledger's cookie, so add new ones below the check in `worker/index.ts`. The MCP and OAuth routes sit above it: an OAuth token names a keyring of ledgers, each checked against its current access key, and only the add_ledger tool adds to one, with a ledger's password. A keyring also says which person the user is in each ledger, and tools that change entries refuse until it does. As in the app, that is chosen, not proven.
 - Every change to an entry goes through `worker/ledgers.ts`, which pushes a notification to everyone else in the ledger. The wording lives in `shared/notifications.ts`.
 - Use the `cf` CLI, not Wrangler. Config is in `cloudflare.config.ts`.
@@ -23,3 +25,4 @@ Splits shared costs between friends. One Cloudflare Worker serves a React app an
 - `bun run migrate --local`, then `bun run dev`: run locally.
 - `bun run test`, `bun run lint`, `bun run build`: check a change.
 - `bun run deploy`: build, migrate and publish. Needs `cf auth login`.
+- Every push to `main` goes live and every pull request gets a preview, but neither migrates. With a new migration, run `bun run migrate:preview` before pushing the branch, and `bun run migrate` right before merging. Previews share one database, a copy that's separate from the live one.

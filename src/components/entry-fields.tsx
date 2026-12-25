@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
 import { CurrencySelect } from "@/components/currency-select"
 import { EmojiPicker } from "@/components/emoji-picker"
+import { HeroMoney } from "@/components/money"
 import { Group } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { imageUrl, queryClient, uploadImage } from "@/lib/api"
@@ -13,7 +14,7 @@ import { useEdits } from "@/lib/use-edits"
 import { cn } from "@/lib/utils"
 import { CURRENCIES, type Currency, convert, formatMoney, parseDecimal } from "~/money"
 import { fetchRate } from "~/rates"
-import type { Ledger, LedgerRecord, Transfer } from "~/schemas"
+import type { Ledger, LedgerRecord, Settlement } from "~/schemas"
 
 function parseRate(text: string) {
 	const cleaned = text.trim().replaceAll(/\s+/g, "")
@@ -34,11 +35,13 @@ function formatInputAmount(amount: number, currency: Currency) {
 	}).format(amount / 10 ** decimals)
 }
 
-/** The state that records and transfers share. Whatever isn't edited follows the saved entry. */
+/** The state that records and settlements share. Whatever isn't edited follows the saved entry. */
 export function useEntry(
 	ledger: Ledger,
-	entry: LedgerRecord | Transfer | undefined,
+	entry: LedgerRecord | Settlement | undefined,
 	defaults: { title: string; icon: string; amount?: string; fallbackTitle?: string },
+	/** An amount nobody types, like what a settlement's records add up to. */
+	fixed?: { amount: number; currency: Currency },
 ) {
 	const [now] = useState(() => new Date())
 	const saved = {
@@ -58,21 +61,23 @@ export function useEntry(
 	}
 	const [draft, update] = useEdits(saved)
 
-	const isForeign = draft.currency !== ledger.currency
+	const currency = fixed?.currency ?? draft.currency
+	const isForeign = currency !== ledger.currency
 	const rateQuery = queryOptions({
-		queryKey: ["rate", draft.currency, ledger.currency, draft.date],
-		queryFn: () => fetchRate(draft.currency, ledger.currency, draft.date),
+		queryKey: ["rate", currency, ledger.currency, draft.date],
+		queryFn: () => fetchRate(currency, ledger.currency, draft.date),
 		staleTime: Number.POSITIVE_INFINITY,
 	})
 	const lookup = useQuery({ ...rateQuery, enabled: isForeign && !!draft.date })
 
-	const amount = parseDecimal(draft.amount, CURRENCIES[draft.currency])
+	const amount = fixed ? fixed.amount : parseDecimal(draft.amount, CURRENCIES[currency])
 	const hasManualRate = draft.rate.trim().length > 0
 	const manualRate = hasManualRate ? parseRate(draft.rate) : null
 	const shownRate = isForeign ? (hasManualRate ? manualRate : (lookup.data ?? null)) : 1
 
 	return {
 		ledger,
+		fixed,
 		draft,
 		lookup,
 		amount,
@@ -103,7 +108,7 @@ export function useEntry(
 				title: resolvedTitle,
 				icon: draft.icon,
 				amount,
-				currency: draft.currency,
+				currency,
 				rate,
 				date: draft.date,
 				time: draft.time || null,
@@ -134,16 +139,31 @@ export function EntryFields({
 	placeholder?: string
 	titleRequired?: boolean
 }) {
-	const { ledger, draft, lookup, amount, rate, hasManualRate, invalidRate, isForeign, update } =
-		entry
+	const {
+		ledger,
+		fixed,
+		draft,
+		lookup,
+		amount,
+		rate,
+		hasManualRate,
+		invalidRate,
+		isForeign,
+		update,
+	} = entry
 
 	return (
 		<>
-			<div className="flex flex-col items-center gap-1.5">
+			{fixed && (
+				<div className="py-2 text-center">
+					<HeroMoney amount={fixed.amount} currency={fixed.currency} />
+				</div>
+			)}
+			<div className={cn("flex flex-col items-center gap-1.5", fixed && "hidden")}>
 				<input
 					id="amount"
 					aria-label="Amount"
-					required
+					required={!fixed}
 					inputMode={CURRENCIES[draft.currency] ? "decimal" : "numeric"}
 					autoComplete="off"
 					placeholder="0"
@@ -176,7 +196,7 @@ export function EntryFields({
 				)}
 			</div>
 
-			{isForeign && (
+			{isForeign && !fixed && (
 				<Group inset="flush">
 					<div className="font-row tnum flex min-h-14 items-center gap-2 px-4 text-[0.9375rem] transition-colors focus-within:bg-secondary/40">
 						<span className="shrink-0 text-muted-foreground">1 {draft.currency} =</span>

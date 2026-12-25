@@ -8,10 +8,18 @@ import {
 	newLedgerInput,
 	pushSubscriptionInput,
 	recordInput,
-	transferInput,
+	settlementInput,
 	unlockInput,
 } from "~/schemas"
-import { checkBelongs, deleteEntry, loadLedger, saveRecord, saveTransfer, upsert } from "./ledgers"
+import {
+	checkBelongs,
+	deleteEntry,
+	loadLedger,
+	requestRemoval,
+	saveRecord,
+	saveSettlement,
+	upsert,
+} from "./ledgers"
 import { handleMcp } from "./mcp"
 import { type Caller, notify, pushKeys } from "./notifications"
 import { oauth } from "./oauth"
@@ -177,7 +185,7 @@ app.put(LEDGER, async c => {
 	if (ledger.currency !== c.get("ledger").currency) {
 		const inUse = await c.env.DB.prepare(
 			`SELECT 1 FROM records WHERE ledger_id = ?1
-			UNION ALL SELECT 1 FROM transfers WHERE ledger_id = ?1 LIMIT 1`,
+			UNION ALL SELECT 1 FROM settlements WHERE ledger_id = ?1 LIMIT 1`,
 		)
 			.bind(ledgerId)
 			.first()
@@ -240,15 +248,22 @@ app.put(`${LEDGER}/records/:id{[0-9a-f-]{36}}`, async c => {
 	return c.body(null, 204)
 })
 
-app.put(`${LEDGER}/transfers/:id{[0-9a-f-]{36}}`, async c => {
-	const { ledgerId, id } = c.req.param()
-	await saveTransfer(c.env.DB, callerOf(c), ledgerId, id, transferInput.parse(await c.req.json()))
+app.put(`${LEDGER}/settlements/:id{[0-9a-f-]{36}}`, async c => {
+	const input = settlementInput.parse(await c.req.json())
+	await saveSettlement(c.env.DB, callerOf(c), c.get("ledger"), c.req.param("id"), input)
 	return c.body(null, 204)
 })
 
-app.delete(`${LEDGER}/:table{records|transfers}/:id`, async c => {
+// Only the person who paid can delete a settlement, so everyone else asks them through this
+app.on(["PUT", "DELETE"], `${LEDGER}/settlements/:id{[0-9a-f-]{36}}/removal`, async c => {
+	const { ledgerId, id } = c.req.param() as Record<"ledgerId" | "id", string>
+	await requestRemoval(c.env.DB, callerOf(c), ledgerId, id, c.req.method === "PUT")
+	return c.body(null, 204)
+})
+
+app.delete(`${LEDGER}/:table{records|settlements}/:id`, async c => {
 	const { ledgerId, table, id } = c.req.param() as Record<"ledgerId" | "id", string> & {
-		table: "records" | "transfers"
+		table: "records" | "settlements"
 	}
 
 	await deleteEntry(c.env.DB, callerOf(c), table, ledgerId, id)

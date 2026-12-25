@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
-import { deletedText, savedRecordText, savedTransferText } from "./notifications"
-import type { LedgerRecord, Transfer } from "./schemas"
+import { addedSettlementText, deletedText, removalText, savedRecordText } from "./notifications"
+import type { LedgerRecord, Settlement } from "./schemas"
 
 const ledger = {
 	people: [
@@ -33,13 +33,15 @@ const record: LedgerRecord = {
 	],
 }
 
-const transfer: Transfer = {
+const settlement: Settlement = {
 	...entry,
 	id: "t1",
 	title: "Dinner",
 	from_id: "b",
 	to_id: "a",
-	record_id: "r1",
+	records: [{ record_id: "r1", amount: 30000 }],
+	removal_requested_at: null,
+	removal_requested_by: null,
 }
 
 describe("records", () => {
@@ -75,33 +77,29 @@ describe("records", () => {
 	})
 })
 
-describe("transfers", () => {
-	const saved = (data: Partial<Transfer>) =>
-		savedTransferText(ledger, "Ann", transfer, { ...transfer, ...data })
-
+describe("settlements", () => {
 	test("says who paid, and who marked it when that's someone else", () => {
-		expect(savedTransferText(ledger, "Ben", null, transfer)).toBe(
-			"Ben paid Ann ₩30,000 (Dinner)",
+		expect(addedSettlementText(ledger, "Ben", settlement)).toBe(
+			"Ben paid Ann ₩30,000, settling 1 record",
 		)
-		expect(savedTransferText(ledger, "Ann", null, transfer)).toBe(
-			"Ann marked ₩30,000 from Ben to Ann as paid (Dinner)",
+		expect(addedSettlementText(ledger, "Ann", { ...settlement, records: [] })).toBe(
+			"Ann marked ₩30,000 from Ben to Ann as paid",
 		)
 	})
 
-	test("says what changed, and stays quiet when no money moved", () => {
-		expect(saved({ amount: 10000 })).toBe(
-			"Ann changed Ben's payment to Ann from ₩30,000 to ₩10,000",
+	test("says who has to approve a removal", () => {
+		expect(removalText(ledger, "Ann", settlement, true)).toBe(
+			"Ann wants to remove Ben's ₩30,000 settlement to Ann. Ben has to approve",
 		)
-		expect(saved({ from_id: "a", to_id: "b" })).toBe(
-			"Ann edited a payment, now ₩30,000 from Ann to Ben",
+		expect(removalText(ledger, "Ben", settlement, false)).toBe(
+			"Ben kept Ben's ₩30,000 settlement to Ann",
 		)
-		expect(saved({ title: "Cash" })).toBeNull()
 	})
 })
 
 test("says what was deleted", () => {
 	expect(deletedText(ledger, "Ann", record)).toBe("Ann deleted Dinner, ₩30,000")
-	expect(deletedText(ledger, "Ann", transfer)).toBe(
-		"Ann deleted the ₩30,000 payment from Ben to Ann (Dinner)",
+	expect(deletedText(ledger, "Ann", settlement)).toBe(
+		"Ann removed the ₩30,000 settlement from Ben to Ann",
 	)
 })

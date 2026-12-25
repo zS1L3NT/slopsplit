@@ -6,8 +6,8 @@ import { LedgerLayout } from "@/pages/ledger-layout"
 import { Ledgers } from "@/pages/ledgers"
 import { RecordDetails } from "@/pages/record-details"
 import { RecordForm } from "@/pages/record-form"
-import { TransferDetails } from "@/pages/transfer-details"
-import { TransferForm } from "@/pages/transfer-form"
+import { SettlementDetails } from "@/pages/settlement-details"
+import { SettlementForm } from "@/pages/settlement-form"
 
 export function App() {
 	return (
@@ -21,9 +21,9 @@ export function App() {
 				<Route path="records/new" element={<RecordForm />} />
 				<Route path="records/:recordId" element={<RecordDetails />} />
 				<Route path="records/:recordId/edit" element={<RecordForm />} />
-				<Route path="transfers/new" element={<TransferForm />} />
-				<Route path="transfers/:transferId" element={<TransferDetails />} />
-				<Route path="transfers/:transferId/edit" element={<TransferForm />} />
+				<Route path="settlements/new" element={<SettlementForm />} />
+				<Route path="settlements/:settlementId" element={<SettlementDetails />} />
+				<Route path="settlements/:settlementId/edit" element={<SettlementForm />} />
 			</Route>
 			<Route path="*" element={<Navigate to="/" replace />} />
 		</Routes>

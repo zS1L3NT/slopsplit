@@ -23,7 +23,7 @@ export function DeleteButton({
 	description,
 }: {
 	ledgerId: string
-	table: "records" | "transfers"
+	table: "records" | "settlements"
 	id: string
 	label?: string
 	description: string

@@ -3,12 +3,14 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod"
 import {
 	balancesOf,
+	closedState,
 	inLedgerCurrency,
+	openBetween,
+	openPairs,
 	outstandingOf,
 	resolveSplits,
 	settle,
 	settledAt,
-	shareSettlement,
 	sharesOf,
 } from "~/ledger"
 import {
@@ -27,12 +29,20 @@ import {
 	PERCENT_DECIMALS,
 	type Person,
 	recordInput,
+	type Settlement,
+	type SettlementInput,
 	SPLIT_MODES,
 	type SplitMode,
-	type Transfer,
-	transferInput,
+	settlementInput,
 } from "~/schemas"
-import { addToKeyring, deleteEntry, loadLedger, saveRecord, saveTransfer } from "./ledgers"
+import {
+	addToKeyring,
+	deleteEntry,
+	loadLedger,
+	requestRemoval,
+	saveRecord,
+	saveSettlement,
+} from "./ledgers"
 import type { Caller } from "./notifications"
 
 type Summary = Pick<Ledger, "id" | "title" | "icon" | "currency">
@@ -89,11 +99,9 @@ const recordFields = {
 		.describe("Everyone in the split"),
 	icon: z.string().describe("One emoji"),
 }
-const transferFields = {
-	...entryFields,
-	from: person.describe("Who gave the money"),
-	to: person.describe("Who got it"),
-	record_id: z.uuid().describe("The record this pays for"),
+const settlementFields = {
+	title: z.string().describe("A short note, like how it was paid"),
+	date: entryFields.date,
 }
 
 const repeat = z
@@ -268,7 +276,7 @@ export async function handleMcp(
 		{
 			title: "Get ledger",
 			description:
-				"The ledger's people, currency, and records and transfers, newest first. " +
+				"The ledger's people, currency, and records and settlements, newest first. " +
 				"Use search or offset to reach older ones.",
 			inputSchema: {
 				ledger: ledgerName,
@@ -285,7 +293,7 @@ export async function handleMcp(
 
 			const found = [
 				...ledger.records.map(r => ({ ...r, line: recordLine(ledger, r) })),
-				...ledger.transfers.map(t => ({ ...t, line: transferLine(ledger, t) })),
+				...ledger.settlements.map(t => ({ ...t, line: settlementLine(ledger, t) })),
 			]
 				.filter(e => e.title.toLowerCase().includes(wanted))
 				.toSorted(
@@ -321,7 +329,7 @@ export async function handleMcp(
 		{
 			title: "Get record",
 			description:
-				"One record's details, the transfers linked to it, and who has paid their share back.",
+				"One record's details, the settlements linked to it, and who has paid their share back.",
 			inputSchema: { ledger: ledgerName, id: z.uuid().describe("From get_ledger") },
 			annotations: { readOnlyHint: true },
 		},
@@ -343,7 +351,7 @@ export async function handleMcp(
 				if (left < 0) return `overpaid by ${money(-left)}`
 				if (left === 0) return isExpense ? "paid back" : "paid out"
 
-				const settlement = shareSettlement(record, personId, settled, allSettled)
+				const settlement = closedState(record, personId, settled, allSettled)
 				if (settlement === "settled") return "settled through balances"
 				if (settlement === "via-balances") {
 					return `${payer} is settled up, so this is now part of the group's balances`
@@ -354,7 +362,7 @@ export async function handleMcp(
 			}
 
 			const shares = sharesOf(ledger, record, inLedgerCurrency(ledger, record))
-			const transfers = ledger.transfers.filter(t => t.record_id === id)
+			const settlements = ledger.settlements.filter(s => coversRecord(s, id))
 			return text(
 				`${record.date} ${recordLine(ledger, record)}`,
 				`Split by ${record.split_mode}:`,
@@ -362,8 +370,8 @@ export async function handleMcp(
 					([personId, share]) =>
 						`- ${name(personId)}: ${money(share)}, ${stateOf(personId)}`,
 				),
-				transfers.length ? "Linked transfers:" : "No linked transfers.",
-				...transfers.map(t => `- ${t.date} ${transferLine(ledger, t)}`),
+				settlements.length ? "Linked settlements:" : "No linked settlements.",
+				...settlements.map(t => `- ${t.date} ${settlementLine(ledger, t)}`),
 			)
 		},
 	)
@@ -501,20 +509,42 @@ export async function handleMcp(
 	)
 
 	server.registerTool(
-		"add_transfer",
+		"add_settlement",
 		{
-			title: "Add transfer",
+			title: "Add settlement",
 			description:
-				"Records money one person gave another, like paying back what they owe. " +
-				"Pass record_id when it pays for one record. " +
-				"Leave currency out for the ledger's.",
+				"Records money one person gave another to pay back what they owe. One settlement can cover many records. " +
+				"Leave records and amount out to settle everything open between the two, or list the records it covers. " +
+				"Records the receiver owes on are taken off the total. " +
+				"Pass only amount for money that isn't for any record.",
 			inputSchema: {
 				ledger: ledgerName,
-				...transferFields,
-				title: transferFields.title.default("Transfer"),
-				currency: transferFields.currency.optional(),
-				rate: transferFields.rate.optional(),
-				record_id: transferFields.record_id.optional(),
+				from: person.describe("Who gave the money"),
+				to: person.describe("Who got it"),
+				records: z
+					.array(
+						z.object({
+							record_id: z.uuid().describe("From get_ledger"),
+							amount: z
+								.string()
+								.optional()
+								.describe(
+									"Only for settling part of it, in the ledger's currency. Leave out for all that is left",
+								),
+						}),
+					)
+					.optional()
+					.describe("The records this settles"),
+				amount: entryFields.amount
+					.optional()
+					.describe(
+						"Only when no records are listed. " +
+							'In normal units, like "12.50" or "30000"',
+					),
+				currency: entryFields.currency.optional().describe("Only together with amount"),
+				rate: entryFields.rate.optional(),
+				date: settlementFields.date,
+				title: settlementFields.title.default("Settlement"),
 				repeat,
 			},
 			annotations: { destructiveHint: false, idempotentHint: false },
@@ -522,70 +552,98 @@ export async function handleMcp(
 		async input => {
 			const ledger = await loadToChange(input.ledger)
 			const find = finder(ledger)
-			const currency = input.currency ?? ledger.currency
+			const from = find(input.from)
+			const to = find(input.to)
+			const { date } = input
 
-			const data = check(transferInput, {
+			if (input.records && input.amount) {
+				throw new Error(
+					"Pass records or amount, not both, because the records decide the amount",
+				)
+			}
+			if (!input.amount && input.currency && input.currency !== ledger.currency) {
+				throw new Error(`A settlement of records is in ${ledger.currency}`)
+			}
+
+			const open = input.amount ? [] : openBetween(ledger, from.id, to.id)
+			const records = (
+				input.records ?? open.map(o => ({ record_id: o.record.id, amount: undefined }))
+			).map(({ record_id, amount }) => {
+				const left = open.find(o => o.record.id === record_id)?.amount
+				if (!left) {
+					const { title } = recordOf(ledger, record_id)
+					throw new Error(
+						`Nothing is open on ${title} between ${from.name} and ${to.name}`,
+					)
+				}
+				return {
+					record_id,
+					amount: amount ? Math.sign(left) * parse(amount, ledger.currency) : left,
+				}
+			})
+
+			const currency = input.amount ? (input.currency ?? ledger.currency) : ledger.currency
+			const amount = input.amount
+				? parse(input.amount, currency)
+				: records.reduce((acc, r) => acc + r.amount, 0)
+			if (!records.length && !input.amount) {
+				throw new Error(`Nothing is open between ${from.name} and ${to.name}`)
+			}
+			if (amount <= 0) {
+				throw new Error(
+					`${from.name} doesn't owe ${to.name} anything on these once they're netted off`,
+				)
+			}
+
+			const data = check(settlementInput, {
 				title: input.title,
 				icon: "💸",
-				amount: parse(input.amount, currency),
+				amount,
 				currency,
 				rate: await rateOf(ledger, currency, input.date, input.rate),
 				date: input.date,
 				time: null,
-				from_id: find(input.from).id,
-				to_id: find(input.to).id,
-				record_id: input.record_id ? recordOf(ledger, input.record_id).id : null,
+				from_id: from.id,
+				to_id: to.id,
+				records,
 				image_id: null,
 			})
 
-			const twin = !input.repeat && recentTwin(ledger.transfers, data)
-			if (twin) return text(alreadyAdded(transferLine(ledger, twin)))
+			const twin = !input.repeat && recentTwin(ledger.settlements, data)
+			if (twin) return text(alreadyAdded(settlementLine(ledger, twin)))
 
 			const id = crypto.randomUUID()
-			await saveTransfer(db, callerOf(ledger), ledger.id, id, data)
-			return text(
-				`Added on ${data.date}: ${transferLine(ledger, { ...data, id, created_at: 0 })}`,
-			)
+			await saveSettlement(db, callerOf(ledger), ledger, id, data)
+			return text(`Added on ${date}: ${settlementLine(ledger, { ...data, id })}`)
 		},
 	)
 
 	server.registerTool(
-		"edit_transfer",
+		"edit_settlement",
 		{
-			title: "Edit transfer",
-			description: "Changes a transfer. Only pass what should change, the rest is kept.",
+			title: "Edit settlement",
+			description:
+				"Changes a settlement's note or date. Its amount, people and records can't be changed, " +
+				"so remove it with delete_entry and add it again for that.",
 			inputSchema: {
 				ledger: ledgerName,
 				id: z.uuid().describe("From get_ledger"),
-				...z.object(transferFields).partial().shape,
-				record_id: transferFields.record_id
-					.nullish()
-					.describe("The record this pays for, or null to unlink it"),
+				...z.object(settlementFields).partial().shape,
 			},
 			annotations: { destructiveHint: true, idempotentHint: true },
 		},
 		async input => {
 			const ledger = await loadToChange(input.ledger)
-			const find = finder(ledger)
-			const transfer = ledger.transfers.find(t => t.id === input.id)
-			if (!transfer) throw new Error("No transfer with that id in this ledger")
+			const settlement = ledger.settlements.find(s => s.id === input.id)
+			if (!settlement) throw new Error("No settlement with that id in this ledger")
 
-			const { id, created_at, ...rest } = transfer
-			const data = check(transferInput, {
-				...rest,
-				...(await editedEntry(ledger, transfer, input)),
-				title: input.title ?? transfer.title,
-				from_id: input.from ? find(input.from).id : transfer.from_id,
-				to_id: input.to ? find(input.to).id : transfer.to_id,
-				record_id: input.record_id
-					? recordOf(ledger, input.record_id).id
-					: input.record_id === null
-						? null
-						: transfer.record_id,
+			const data = check(settlementInput, {
+				...settlement,
+				title: input.title ?? settlement.title,
+				date: input.date ?? settlement.date,
 			})
-
-			await saveTransfer(db, callerOf(ledger), ledger.id, id, data)
-			return text(`Saved ${transferLine(ledger, { ...data, id, created_at })}`)
+			await saveSettlement(db, callerOf(ledger), ledger, input.id, data)
+			return text(`Saved ${settlementLine(ledger, { ...data, id: input.id })}`)
 		},
 	)
 
@@ -594,7 +652,8 @@ export async function handleMcp(
 		{
 			title: "Delete entry",
 			description:
-				"Deletes a record or transfer for everyone in the ledger, and can't be undone. " +
+				"Deletes a record for everyone in the ledger, which can't be undone. " +
+				"Only the person who paid a settlement can delete it, so for anyone else this asks them to approve it in the app. " +
 				"Check with the user which entry they mean first.",
 			inputSchema: { ledger: ledgerName, id: z.uuid().describe("From get_ledger") },
 			annotations: { destructiveHint: true, idempotentHint: false },
@@ -602,21 +661,28 @@ export async function handleMcp(
 		async ({ ledger: ledgerId, id }) => {
 			const ledger = await loadToChange(ledgerId)
 
-			const transfer = ledger.transfers.find(t => t.id === id)
-			if (transfer) {
-				await deleteEntry(db, callerOf(ledger), "transfers", ledger.id, id)
-				return text(`Deleted ${transferLine(ledger, transfer)}`)
+			const settlement = ledger.settlements.find(t => t.id === id)
+			if (settlement) {
+				if (settlement.from_id === ledger.me) {
+					await deleteEntry(db, callerOf(ledger), "settlements", ledger.id, id)
+					return text(`Removed ${settlementLine(ledger, settlement)}`)
+				}
+				await requestRemoval(db, callerOf(ledger), ledger.id, id, true)
+				return text(
+					`Asked ${nameOf(ledger)(settlement.from_id)} to approve removing this in the app. It stays until then:`,
+					settlementLine(ledger, settlement),
+				)
 			}
 
 			const record = recordOf(ledger, id)
 			await deleteEntry(db, callerOf(ledger), "records", ledger.id, id)
-			const linked = ledger.transfers.filter(t => t.record_id === id)
+			const linked = ledger.settlements.filter(s => coversRecord(s, id))
 			return text(
 				`Deleted ${recordLine(ledger, record)}`,
 				...(linked.length
 					? [
-							"Its transfers are kept and still count towards balances:",
-							...linked.map(t => `- ${transferLine(ledger, t)}`),
+							"Its settlements are kept and still count towards balances:",
+							...linked.map(t => `- ${settlementLine(ledger, t)}`),
 						]
 					: []),
 			)
@@ -655,23 +721,28 @@ export async function handleMcp(
 		{
 			title: "Settle up",
 			description:
-				"The fewest payments that clear every balance. Record each one with add_transfer once it's paid.",
+				"Who owes whom on open records, and the fewest settlements that would clear every balance instead. " +
+				"Once one is paid, record it with add_settlement.",
 			inputSchema: { ledger: ledgerName },
 			annotations: { readOnlyHint: true },
 		},
 		async ({ ledger: ledgerId }) => {
 			const ledger = await load(ledgerId)
 			const name = nameOf(ledger)
-			const payments = settle(balancesOf(ledger))
+			const money = (value: number) => formatMoney(value, ledger.currency)
+			const pairs = openPairs(ledger)
+			const fewest = settle(balancesOf(ledger))
+			if (!fewest.length) return text("Everyone is settled up.")
 
 			return text(
 				...(ledger.me ? [youAre(ledger)] : []),
-				...(payments.length
-					? payments.map(
-							p =>
-								`- ${name(p.from_id)} pays ${name(p.to_id)} ${formatMoney(p.amount, ledger.currency)}`,
-						)
-					: ["Everyone is settled up."]),
+				...(pairs.length ? ["By record:"] : []),
+				...pairs.map(
+					p =>
+						`- ${name(p.from_id)} pays ${name(p.to_id)} ${money(p.amount)} for ${p.count} ${p.count === 1 ? "record" : "records"}`,
+				),
+				"Fewest settlements, not tied to records (add these with amount):",
+				...fewest.map(p => `- ${name(p.from_id)} pays ${name(p.to_id)} ${money(p.amount)}`),
 			)
 		},
 	)
@@ -723,11 +794,11 @@ function finder(ledger: Opened) {
 }
 
 /** An identical entry added moments ago, which is most likely the same call sent again. */
-function recentTwin<T extends LedgerRecord | Transfer>(
+function recentTwin<T extends LedgerRecord | Settlement>(
 	entries: T[],
-	input: Omit<T, "id" | "created_at">,
+	input: Omit<T, "id" | "created_at" | "removal_requested_at" | "removal_requested_by">,
 ) {
-	const key = (entry: Partial<LedgerRecord & Transfer>) =>
+	const key = (entry: Partial<LedgerRecord & Settlement>) =>
 		JSON.stringify([
 			entry.type,
 			entry.title,
@@ -739,7 +810,7 @@ function recentTwin<T extends LedgerRecord | Transfer>(
 			entry.splits?.map(s => `${s.person_id} ${s.value}`).toSorted(),
 			entry.from_id,
 			entry.to_id,
-			entry.record_id,
+			entry.records?.map(r => `${r.record_id} ${r.amount}`).toSorted(),
 		])
 	const since = Date.now() - REPEAT_MINUTES * 60 * 1000
 	return entries.find(e => e.created_at > since && key(e) === key(input))
@@ -765,13 +836,22 @@ function recordLine(ledger: Ledger, record: LedgerRecord) {
 	return `${record.icon} ${record.title}: ${moneyOf(ledger, record)} ${verb} ${name(record.payer_id)}, split ${split} (record ${record.id})`
 }
 
-function transferLine(ledger: Ledger, transfer: Transfer) {
+const coversRecord = (settlement: Settlement, recordId: string) =>
+	settlement.records.some(r => r.record_id === recordId)
+
+function settlementLine(ledger: Ledger, settlement: SettlementInput & { id: string }) {
 	const name = nameOf(ledger)
-	return `${transfer.icon} ${transfer.title}: ${name(transfer.from_id)} paid ${name(transfer.to_id)} ${moneyOf(ledger, transfer)} (transfer ${transfer.id})`
+	const covers = settlement.records
+		.map(
+			r => `${recordOf(ledger, r.record_id).title} ${formatMoney(r.amount, ledger.currency)}`,
+		)
+		.join(", ")
+
+	return `${settlement.icon} ${settlement.title}: ${name(settlement.from_id)} paid ${name(settlement.to_id)} ${moneyOf(ledger, settlement)}${covers && `, settling ${covers}`} (settlement ${settlement.id})`
 }
 
 /** Foreign amounts also show what they came to, so a wrong rate is easy to spot. */
-function moneyOf(ledger: Ledger, entry: LedgerRecord | Transfer) {
+function moneyOf(ledger: Ledger, entry: LedgerRecord | SettlementInput) {
 	const money = formatMoney(entry.amount, entry.currency)
 	if (entry.currency === ledger.currency) return money
 	return `${money} (${formatMoney(inLedgerCurrency(ledger, entry), ledger.currency)} at ${entry.rate})`
@@ -792,7 +872,7 @@ async function rateOf(ledger: Ledger, currency: Currency, date: string, given?: 
 /** Like the app, an edit keeps the saved rate unless the currency changes. */
 async function editedEntry(
 	ledger: Ledger,
-	entry: Pick<Transfer, "amount" | "currency" | "rate" | "date">,
+	entry: Pick<LedgerRecord, "amount" | "currency" | "rate" | "date">,
 	input: { amount?: string; currency?: Currency; rate?: number; date?: string },
 ) {
 	const currency = input.currency ?? entry.currency

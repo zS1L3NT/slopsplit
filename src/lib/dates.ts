@@ -1,4 +1,4 @@
-import type { LedgerRecord, Transfer } from "~/schemas"
+import type { LedgerRecord, Settlement } from "~/schemas"
 
 // Swedish formats dates as 2026-12-26 and times as 19:40
 export const toDate = (date: Date) => date.toLocaleDateString("sv")
@@ -29,7 +29,7 @@ export function formatTime(time: string) {
 }
 
 /** Oldest first. Without a time, an entry sits where it was added, or last on an earlier day. */
-export function byDate(a: LedgerRecord | Transfer, b: LedgerRecord | Transfer) {
+export function byDate(a: LedgerRecord | Settlement, b: LedgerRecord | Settlement) {
 	const [x, y] = [a, b].map(entry => {
 		const added = new Date(entry.created_at)
 		const time = entry.time ?? (toDate(added) === entry.date ? toTime(added) : "24:00")

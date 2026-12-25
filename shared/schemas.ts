@@ -65,15 +65,30 @@ export const recordInput = z
 		{ error: "The split doesn't add up to the total" },
 	)
 
-export const transferInput = z
+export const settlementInput = z
 	.object({
 		...entry,
 		from_id: id,
 		to_id: id,
-		record_id: id.nullable(),
+		// What goes to each record, in the ledger's currency. Negative when it's owed the other way
+		records: z
+			.array(
+				z.object({
+					record_id: id,
+					amount: z
+						.int()
+						.min(-1e12)
+						.max(1e12)
+						.refine(a => a !== 0),
+				}),
+			)
+			.max(100),
 		image_id: id.nullable(),
 	})
-	.refine(t => t.from_id !== t.to_id, { error: "Pick two different people" })
+	.refine(s => s.from_id !== s.to_id, { error: "Pick two different people" })
+	.refine(s => new Set(s.records.map(r => r.record_id)).size === s.records.length, {
+		error: "A record is in the settlement twice",
+	})
 
 // The Worker posts to this address, so only real push services are allowed
 const PUSH_HOSTS = [
@@ -101,12 +116,19 @@ export const pushSubscriptionInput = z.object({
 export type LedgerInput = z.infer<typeof ledgerInput>
 export type NewLedgerInput = z.infer<typeof newLedgerInput>
 export type RecordInput = z.infer<typeof recordInput>
-export type TransferInput = z.infer<typeof transferInput>
+export type SettlementInput = z.infer<typeof settlementInput>
 export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInput>
 
 export type SplitMode = (typeof SPLIT_MODES)[number]
 export type Person = LedgerInput["people"][number]
 export type LedgerSummary = Omit<LedgerInput, "password"> & { id: string }
 export type LedgerRecord = RecordInput & { id: string; created_at: number }
-export type Transfer = TransferInput & { id: string; created_at: number }
-export type Ledger = LedgerSummary & { records: LedgerRecord[]; transfers: Transfer[] }
+export type Settlement = SettlementInput & {
+	id: string
+	created_at: number
+	/** Set while someone other than the person who paid wants it removed. */
+	removal_requested_at: number | null
+	/** Null when it isn't known who asked. */
+	removal_requested_by: string | null
+}
+export type Ledger = LedgerSummary & { records: LedgerRecord[]; settlements: Settlement[] }
