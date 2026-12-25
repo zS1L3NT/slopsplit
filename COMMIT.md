@@ -33,15 +33,18 @@ Pull requests are the costlier mistake: a PR number is permanent and cannot be t
   - `## Tradeoffs` (only rejected alternatives a reviewer would otherwise ask about)
   - `## Blast Radius` (include `**Door:** one-way | two-way`)
   - `## Verification` (each claim backed by evidence or a label: measured, inferred, or guess)
+  - `## Evidence` (see PR Evidence below)
 - **Approval** belongs to humans. Leave reviews as comments; never approve a PR.
 
 ### PR Evidence
 
 - **UI changes** need before and after screenshots; **motion or timing changes** also need before and after clips (≤10s MP4). New UI needs only the after.
 - **Match both sides.** Capture before and after at the same route, data, theme, viewport, scroll position and crop, so the change is the only difference.
-- **Keep the PR body clean.** Put screenshots, videos, and long verification logs in a **PR comment** and link that comment from `## Verification`.
+- **In the PR body, folded.** Put evidence under `## Evidence`, right below `## Verification`, never in a separate comment. Add one `<details>` block per distinct change, with only the first one open. The summary is the change in bold, then `new` when there is no before. The first line inside says the route, the data and who is looking. Leave a blank line after `</summary>` and before `</details>`, or GitHub shows the Markdown as raw text.
+- **Phone screenshots only** (390px wide), because the app is one narrow column that looks the same on desktop. Add desktop only when the change looks different there.
+- **Before on the left, After on the right**, in a two-column table with no label column. A new screen gets just the After column.
 - **Upload to GitHub, never commit.** Open the PR first, upload via the `pr-evidence` skill (`https://github.com/user-attachments/assets/…`), and keep evidence out of the repository.
-- **Make the change obvious.** Crop tightly to the changed region (or annotate/highlight the exact element) with a one-line caption stating what moved or changed. Use the dark theme by default; add light only when the change depends on the theme.
+- **Make the change obvious.** Crop tightly to the changed region (or annotate/highlight the exact element). Use the dark theme by default; add light only when the change depends on the theme.
 - **Check every screen it changes:** when a shared component or field changes, inspect every screen that renders it, and include evidence only for screens where it looks or behaves differently.
 
 ## Issues & Labels
