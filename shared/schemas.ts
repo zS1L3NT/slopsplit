@@ -128,7 +128,7 @@ export type Settlement = SettlementInput & {
 	created_at: number
 	/** Set while someone other than the person who paid wants it removed. */
 	removal_requested_at: number | null
-	/** Null when an assistant asked. */
+	/** Null when it isn't known who asked. */
 	removal_requested_by: string | null
 }
 export type Ledger = LedgerSummary & { records: LedgerRecord[]; settlements: Settlement[] }

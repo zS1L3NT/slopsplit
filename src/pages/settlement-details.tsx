@@ -92,7 +92,7 @@ function Removal({ settlement }: { settlement: Settlement }) {
 	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
 	const isPayer = settlement.from_id === me
 	const requesterId = settlement.removal_requested_by
-	const requester = requesterId === me ? "You" : requesterId ? name(requesterId) : "An assistant"
+	const requester = requesterId === me ? "You" : requesterId ? name(requesterId) : "Someone"
 
 	const request = useMutation({
 		mutationFn: (requested: boolean) => requestRemoval(ledger.id, settlement.id, requested),

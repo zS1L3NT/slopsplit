@@ -1,6 +1,6 @@
 -- Transfers become settlements, and one settlement can cover many records.
 -- `removal_requested_at` is set while someone other than the person who paid (`from_id`) wants
--- the settlement gone. `removal_requested_by` is NULL when an assistant asked.
+-- the settlement gone. `removal_requested_by` is NULL when the app didn't say who asked.
 CREATE TABLE settlements (
     id TEXT PRIMARY KEY,
     ledger_id TEXT NOT NULL REFERENCES ledgers (id) ON DELETE CASCADE,
