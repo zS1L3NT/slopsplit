@@ -11,6 +11,7 @@ import {
 	settledText,
 	settlementProblem,
 	sharesOf,
+	withDisputed,
 } from "./ledger"
 import { allocate, convert, formatMoney, parseDecimal, toDecimalText } from "./money"
 import type { Ledger, LedgerRecord, Settlement } from "./schemas"
@@ -48,6 +49,7 @@ const settlement = (data: Partial<Settlement>): Settlement => ({
 	to_id: "a",
 	records: [],
 	image_id: null,
+	receipt: "confirmed",
 	removal_requested_at: null,
 	removal_requested_by: null,
 	created_at: 0,
@@ -443,6 +445,22 @@ describe("settling several records at once", () => {
 		expect(problem({ from_id: "r" })).toMatch("Less is left")
 		expect(settlementProblem(trip, pay("n", "z", { dinner: 13001 }))).toMatch("Less is left")
 		expect(settlementProblem(trip, pay("n", "z", { olive: 100 }))).toMatch("Less is left")
+	})
+
+	test("one that didn't arrive doesn't count, but can't be settled again either", () => {
+		const paid = pay("n", "z", { dinner: 13000, after: 1533 })
+		const disputed = after({ ...paid, receipt: "disputed" })
+
+		expect(balancesOf(after({ ...paid, receipt: "unconfirmed" }))).toEqual(
+			balancesOf(after(paid)),
+		)
+		expect(balancesOf(disputed)).toEqual(balancesOf(trip))
+		expect(left(disputed, "dinner")).toEqual(left(trip, "dinner"))
+		expect(settledAt(disputed)).toEqual(settledAt(trip))
+
+		expect(openBetween(disputed, "n", "z")).toEqual([{ record: trip.records[0], amount: 6939 }])
+		expect(settlementProblem(disputed, paid)).toMatch("Less is left")
+		expect(balancesOf(withDisputed(disputed))).toEqual(balancesOf(after(paid)))
 	})
 
 	test("without records it only counts towards balances", () => {

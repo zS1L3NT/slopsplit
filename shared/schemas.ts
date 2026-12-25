@@ -90,6 +90,11 @@ export const settlementInput = z
 		error: "A record is in the settlement twice",
 	})
 
+export const RECEIPTS = ["unconfirmed", "confirmed", "disputed"] as const
+
+/** What the person who received a settlement can say about it. */
+export const receiptInput = z.object({ receipt: z.enum(RECEIPTS).exclude(["unconfirmed"]) })
+
 // The Worker posts to this address, so only real push services are allowed
 const PUSH_HOSTS = [
 	"googleapis.com",
@@ -117,6 +122,7 @@ export type LedgerInput = z.infer<typeof ledgerInput>
 export type NewLedgerInput = z.infer<typeof newLedgerInput>
 export type RecordInput = z.infer<typeof recordInput>
 export type SettlementInput = z.infer<typeof settlementInput>
+export type ReceiptInput = z.infer<typeof receiptInput>
 export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInput>
 
 export type SplitMode = (typeof SPLIT_MODES)[number]
@@ -126,6 +132,8 @@ export type LedgerRecord = RecordInput & { id: string; created_at: number }
 export type Settlement = SettlementInput & {
 	id: string
 	created_at: number
+	/** Whether the person who received it says it arrived. It counts unless they say it didn't. */
+	receipt: (typeof RECEIPTS)[number]
 	/** Set while someone other than the person who paid wants it removed. */
 	removal_requested_at: number | null
 	/** Null when it isn't known who asked. */

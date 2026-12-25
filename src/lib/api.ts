@@ -6,6 +6,7 @@ import type {
 	LedgerSummary,
 	NewLedgerInput,
 	PushSubscriptionInput,
+	ReceiptInput,
 	RecordInput,
 	SettlementInput,
 } from "~/schemas"
@@ -116,6 +117,12 @@ export async function saveRecord(
 
 export async function saveSettlement(ledgerId: string, id: string, input: SettlementInput) {
 	await request("PUT", `/ledgers/${ledgerId}/settlements/${id}`, JSON.stringify(input))
+	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
+}
+
+/** Says whether a settlement arrived. Only for the person who received it. */
+export async function saveReceipt(ledgerId: string, id: string, input: ReceiptInput) {
+	await request("PUT", `/ledgers/${ledgerId}/settlements/${id}/receipt`, JSON.stringify(input))
 	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
 }
 

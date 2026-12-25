@@ -13,6 +13,7 @@ import {
 	balancesOf,
 	closedState,
 	inLedgerCurrency,
+	openBetween,
 	outstandingOf,
 	settledAt,
 	sharesOf,
@@ -46,6 +47,12 @@ export function RecordDetails() {
 	const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
 	const closedOf = (id: string) => closedState(record, id, settled, allSettled)
 	const isOpen = (id: string) => outstanding[id]! > 0 && closedOf(id) === null
+
+	// Less than what's owed while a disputed settlement covers some of it
+	const leftToSettle = (id: string) => {
+		const [from, to] = isExpense ? [id, record.payer_id] : [record.payer_id, id]
+		return openBetween(ledger, from, to).find(o => o.record.id === record.id)?.amount ?? 0
+	}
 
 	// The payer is concerned with everyone's share, and everyone else only with their own
 	const mine = Object.keys(outstanding).filter(id => isPayer || id === me)
@@ -100,6 +107,8 @@ export function RecordDetails() {
 				<Group>
 					{shares.map(([personId, share]) => {
 						const left = outstanding[personId]
+						const toSettle =
+							left !== undefined && isOpen(personId) ? leftToSettle(personId) : 0
 						const settlement =
 							left !== undefined && left > 0 ? closedOf(personId) : null
 						const state =
@@ -137,12 +146,12 @@ export function RecordDetails() {
 										{state}
 									</div>
 								</div>
-								{left !== undefined && isOpen(personId) && (
+								{toSettle > 0 && (
 									<Settle
 										ledger={ledger}
 										record={record}
 										personId={personId}
-										left={left}
+										left={toSettle}
 									/>
 								)}
 							</div>
@@ -168,8 +177,10 @@ export function RecordDetails() {
 									</div>
 									<div className="font-detail truncate text-[0.8125rem] text-muted-foreground">
 										{formatDate(settlement.date)}
-										{settlement.records.length > 1 &&
-											` · part of ${formatMoney(settlement.amount, settlement.currency)}`}
+										{settlement.receipt === "disputed"
+											? " · didn't arrive"
+											: settlement.records.length > 1 &&
+												` · part of ${formatMoney(settlement.amount, settlement.currency)}`}
 									</div>
 								</div>
 								<div className="font-row tnum shrink-0 text-[0.9375rem]">

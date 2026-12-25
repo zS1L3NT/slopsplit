@@ -1,8 +1,21 @@
 import { HTTPException } from "hono/http-exception"
 import { settlementProblem } from "~/ledger"
-import { addedSettlementText, deletedText, removalText, savedRecordText } from "~/notifications"
+import {
+	addedSettlementText,
+	deletedText,
+	receiptText,
+	removalText,
+	savedRecordText,
+} from "~/notifications"
 import { sameRecord } from "~/record-edits"
-import type { Ledger, LedgerRecord, RecordInput, Settlement, SettlementInput } from "~/schemas"
+import type {
+	Ledger,
+	LedgerRecord,
+	ReceiptInput,
+	RecordInput,
+	Settlement,
+	SettlementInput,
+} from "~/schemas"
 import { type Caller, notify } from "./notifications"
 
 /** The whole ledger, as the app and the MCP server both read it. */
@@ -146,6 +159,10 @@ export async function saveSettlement(
 			id,
 			ledger_id: ledgerId,
 			...settlement,
+			// An edit leaves it as it is. Whoever received it knows that it arrived.
+			...(before
+				? {}
+				: { receipt: settlement.to_id === caller.personId ? "confirmed" : "unconfirmed" }),
 			created_at: Date.now(),
 		}),
 		...(before ? [] : records).map(part =>
@@ -165,6 +182,48 @@ export async function saveSettlement(
 	}
 }
 
+/**
+ * Saves whether a settlement arrived, which only the person who received it can say. Once they've
+ * confirmed it they can't take that back, because that would get around `requestRemoval`.
+ */
+export async function saveReceipt(
+	db: D1Database,
+	caller: Caller,
+	ledgerId: string,
+	id: string,
+	input: ReceiptInput,
+) {
+	const settlement = await findSettlement(db, ledgerId, id)
+	if (!settlement) throw new HTTPException(404, { message: "This settlement doesn't exist" })
+	if (settlement.to_id !== caller.personId) {
+		throw new HTTPException(403, {
+			message: "Only the person who received a settlement can say whether it arrived",
+		})
+	}
+	if (settlement.receipt === input.receipt) return
+	if (settlement.receipt === "confirmed") {
+		throw new HTTPException(409, {
+			message: "You already confirmed this, so ask the person who paid to remove it",
+		})
+	}
+
+	await db.batch([
+		// Either of them can remove a disputed one, so nobody has to approve that any more
+		db
+			.prepare(
+				`UPDATE settlements SET receipt = ?1,
+					removal_requested_at = iif(?1 = 'disputed', NULL, removal_requested_at),
+					removal_requested_by = iif(?1 = 'disputed', NULL, removal_requested_by)
+				WHERE id = ?2 AND ledger_id = ?3`,
+			)
+			.bind(input.receipt, id, ledgerId),
+		bumpVersion(db, ledgerId),
+	])
+	notify(db, caller, ledgerId, { path: `/settlements/${id}`, tag: id }, (people, actor) =>
+		receiptText(people, actor, settlement, input),
+	)
+}
+
 /** Asks the person who paid to approve removing a settlement, or drops that request. */
 export async function requestRemoval(
 	db: D1Database,
@@ -175,6 +234,11 @@ export async function requestRemoval(
 ) {
 	const settlement = await findSettlement(db, ledgerId, id)
 	if (!settlement) throw new HTTPException(404, { message: "This settlement doesn't exist" })
+	if (settlement.receipt === "disputed") {
+		throw new HTTPException(409, {
+			message: "This didn't arrive, so only the two people in it can remove it",
+		})
+	}
 	if (requested === (settlement.removal_requested_at !== null)) return
 
 	if (requested && caller.personId) await checkBelongs(db, ledgerId, "people", [caller.personId])
@@ -194,7 +258,8 @@ export async function requestRemoval(
 
 /**
  * Deleting a record keeps its settlements, because that money still moved. Only the person who
- * paid a settlement can delete it, and everyone else has to ask them with `requestRemoval`.
+ * paid a settlement can delete it, and everyone else has to ask them with `requestRemoval`. If it
+ * never arrived, the person who should have received it can delete it too.
  */
 export async function deleteEntry(
 	db: D1Database,
@@ -204,7 +269,12 @@ export async function deleteEntry(
 	id: string,
 ) {
 	const before = await (table === "records" ? findRecord : findSettlement)(db, ledgerId, id)
-	if (before && "from_id" in before && before.from_id !== caller.personId) {
+	const isAllowed =
+		!before ||
+		!("from_id" in before) ||
+		before.from_id === caller.personId ||
+		(before.receipt === "disputed" && before.to_id === caller.personId)
+	if (!isAllowed) {
 		throw new HTTPException(403, {
 			message: "Only the person who paid can remove a settlement, so ask them to approve it",
 		})

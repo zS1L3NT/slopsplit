@@ -39,9 +39,13 @@ export function LedgerChat() {
 		localStorage.setItem(`hide-settlements:${ledger.id}`, hidden ? "0" : "1")
 		setHidden(!hidden)
 	}
-	// A settlement waiting for this person's approval always shows
+	// A settlement that needs something from this person always shows
 	const shown = ledger.settlements.filter(
-		s => !hidden || (s.removal_requested_at !== null && s.from_id === me),
+		s =>
+			!hidden ||
+			(s.removal_requested_at !== null && s.from_id === me) ||
+			(s.receipt === "unconfirmed" && s.to_id === me) ||
+			(s.receipt === "disputed" && (s.from_id === me || s.to_id === me)),
 	)
 
 	// Newest first
@@ -302,6 +306,17 @@ function SettlementRow({
 		id === me ? "You" : (ledger.people.find(p => p.id === id)?.name ?? "Someone")
 	const from = name(settlement.from_id)
 	const to = settlement.to_id === me ? "you" : name(settlement.to_id)
+	const isDisputed = settlement.receipt === "disputed"
+
+	let detail = settledText(ledger, settlement)
+	if (isDisputed) {
+		detail = `${name(settlement.to_id)} didn't get this`
+	} else if (settlement.removal_requested_at !== null) {
+		detail = settlement.from_id === me ? "Approve removing this?" : "Removal requested"
+	} else if (settlement.receipt === "unconfirmed") {
+		if (settlement.to_id === me) detail = "Did you get this?"
+		else if (settlement.from_id === me) detail = "Not confirmed yet"
+	}
 
 	return (
 		<Link
@@ -316,14 +331,15 @@ function SettlementRow({
 					{from} paid {to}
 				</div>
 				<div className="font-detail truncate text-[0.8125rem] text-muted-foreground">
-					{settlement.removal_requested_at === null
-						? settledText(ledger, settlement)
-						: settlement.from_id === me
-							? "Approve removing this?"
-							: "Removal requested"}
+					{detail}
 				</div>
 			</div>
-			<div className="font-row tnum shrink-0 text-[0.9375rem] leading-snug">
+			<div
+				className={cn(
+					"font-row tnum shrink-0 text-[0.9375rem] leading-snug",
+					isDisputed && "text-muted-foreground line-through",
+				)}
+			>
 				{formatMoney(settlement.amount, settlement.currency)}
 			</div>
 		</Link>

@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react"
 import { Link } from "react-router"
 import { HeroMoney } from "@/components/money"
 import { Group, Page, Section } from "@/components/page"
@@ -5,7 +6,7 @@ import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
-import { balancesOf, inLedgerCurrency, openPairs, settle, sharesOf } from "~/ledger"
+import { balancesOf, inLedgerCurrency, openPairs, settle, sharesOf, withDisputed } from "~/ledger"
 import { CURRENCIES, formatMoney, toDecimalText } from "~/money"
 
 export function Balances() {
@@ -14,8 +15,14 @@ export function Balances() {
 	const myBalance = balances[me] ?? 0
 	const money = (amount: number) => formatMoney(amount, ledger.currency)
 
+	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
 	const isMine = (p: { from_id: string; to_id: string }) => p.from_id === me || p.to_id === me
-	const settlements = settle(balances).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
+	const settlements = settle(balancesOf(withDisputed(ledger))).sort(
+		(a, b) => Number(isMine(b)) - Number(isMine(a)),
+	)
+	const disputed = ledger.settlements
+		.filter(s => s.receipt === "disputed")
+		.sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
 
 	const pairs = openPairs(ledger).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
 
@@ -57,6 +64,38 @@ export function Balances() {
 								pair={pair}
 								detail={` · ${pair.count} ${pair.count === 1 ? "record" : "records"}`}
 							/>
+						))}
+					</Group>
+				</Section>
+			)}
+
+			{disputed.length > 0 && (
+				<Section title="Didn't arrive">
+					<p className="font-detail px-0.5 text-sm text-muted-foreground">
+						These don't count, so they're still owed. Remove one to settle it again.
+					</p>
+					<Group>
+						{disputed.map(settlement => (
+							<Link
+								key={settlement.id}
+								to={`/ledgers/${ledger.id}/settlements/${settlement.id}`}
+								className="flex min-h-16 items-center gap-3 px-4 py-3 transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
+							>
+								<PersonAvatar people={ledger.people} id={settlement.from_id} />
+								<div className="min-w-0 flex-1">
+									<div className="font-row break-words text-[0.9375rem] leading-snug">
+										{settlement.to_id === me ? "You" : name(settlement.to_id)}{" "}
+										didn't get this
+									</div>
+									<div className="font-detail tnum text-[0.8125rem] text-muted-foreground">
+										{formatMoney(settlement.amount, settlement.currency)} from{" "}
+										{settlement.from_id === me
+											? "you"
+											: name(settlement.from_id)}
+									</div>
+								</div>
+								<ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+							</Link>
 						))}
 					</Group>
 				</Section>
@@ -123,7 +162,9 @@ export function Balances() {
 				<p className="font-detail px-0.5 text-sm text-muted-foreground">
 					{settlements.length
 						? "The fewest settlements that clear everyone. They aren't tied to records, and you may pay someone you don't owe directly."
-						: "Everyone is settled up."}
+						: disputed.length
+							? "Nothing else to settle, apart from what didn't arrive."
+							: "Everyone is settled up."}
 				</p>
 				{settlements.length > 0 && (
 					<Group>

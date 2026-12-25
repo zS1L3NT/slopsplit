@@ -7,6 +7,7 @@ import {
 	ledgerInput,
 	newLedgerInput,
 	pushSubscriptionInput,
+	receiptInput,
 	recordInput,
 	settlementInput,
 	unlockInput,
@@ -16,6 +17,7 @@ import {
 	deleteEntry,
 	loadLedger,
 	requestRemoval,
+	saveReceipt,
 	saveRecord,
 	saveSettlement,
 	upsert,
@@ -251,6 +253,14 @@ app.put(`${LEDGER}/records/:id{[0-9a-f-]{36}}`, async c => {
 app.put(`${LEDGER}/settlements/:id{[0-9a-f-]{36}}`, async c => {
 	const input = settlementInput.parse(await c.req.json())
 	await saveSettlement(c.env.DB, callerOf(c), c.get("ledger"), c.req.param("id"), input)
+	return c.body(null, 204)
+})
+
+// Only the person who received a settlement can say whether it arrived
+app.put(`${LEDGER}/settlements/:id{[0-9a-f-]{36}}/receipt`, async c => {
+	const { ledgerId, id } = c.req.param()
+	const input = receiptInput.parse(await c.req.json())
+	await saveReceipt(c.env.DB, callerOf(c), ledgerId, id, input)
 	return c.body(null, 204)
 })
 

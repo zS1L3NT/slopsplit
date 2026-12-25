@@ -36,6 +36,7 @@ const settlement: Settlement = {
 	records: [{ record_id: "r1", amount: 300 }],
 	image_id: null,
 	created_at: 1,
+	receipt: "confirmed",
 	removal_requested_at: null,
 	removal_requested_by: null,
 }

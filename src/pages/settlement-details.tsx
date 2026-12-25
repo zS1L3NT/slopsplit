@@ -7,11 +7,11 @@ import { EntryPage } from "@/components/entry-page"
 import { Group, IconDisc, Section } from "@/components/page"
 import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
-import { requestRemoval } from "@/lib/api"
+import { requestRemoval, saveReceipt } from "@/lib/api"
 import { useLedger } from "@/pages/ledger-layout"
 import { inLedgerCurrency } from "~/ledger"
 import { formatMoney } from "~/money"
-import type { Settlement } from "~/schemas"
+import type { ReceiptInput, Settlement } from "~/schemas"
 
 export function SettlementDetails() {
 	const { ledger, me } = useLedger()
@@ -81,8 +81,81 @@ export function SettlementDetails() {
 				</Section>
 			)}
 
-			<Removal settlement={settlement} />
+			<Receipt settlement={settlement} />
+			{settlement.receipt !== "disputed" && <Removal settlement={settlement} />}
 		</EntryPage>
+	)
+}
+
+/** Asks the person who received a settlement whether it arrived, and shows everyone else the answer. */
+function Receipt({ settlement }: { settlement: Settlement }) {
+	const { ledger, me } = useLedger()
+	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
+	const isReceiver = settlement.to_id === me
+	const isPayer = settlement.from_id === me
+
+	const save = useMutation({
+		mutationFn: (receipt: ReceiptInput["receipt"]) =>
+			saveReceipt(ledger.id, settlement.id, { receipt }),
+		onError: error => toast.error(error.message),
+	})
+
+	if (settlement.receipt === "confirmed") return null
+	if (settlement.receipt === "unconfirmed") {
+		if (!isReceiver) {
+			return (
+				<p className="font-detail px-0.5 text-center text-sm text-muted-foreground">
+					Not confirmed yet. It counts unless {name(settlement.to_id)} says it didn't
+					arrive.
+				</p>
+			)
+		}
+		return (
+			<Section title="Did you get this?">
+				<p className="font-detail px-0.5 text-sm text-muted-foreground">
+					It already counts. If it didn't arrive, say so and it will be owed again.
+				</p>
+				<div className="grid grid-cols-2 gap-2">
+					<Button
+						variant="secondary"
+						disabled={save.isPending}
+						onClick={() => save.mutate("disputed")}
+					>
+						Didn't get this
+					</Button>
+					<Button disabled={save.isPending} onClick={() => save.mutate("confirmed")}>
+						Got it
+					</Button>
+				</div>
+			</Section>
+		)
+	}
+
+	return (
+		<Section title={`${isReceiver ? "You" : name(settlement.to_id)} didn't get this`}>
+			<p className="font-detail px-0.5 text-sm text-muted-foreground">
+				It doesn't count, so what it settled is owed again. Before settling that another
+				way, remove this.
+			</p>
+			{isReceiver && (
+				<Button
+					className="w-full"
+					disabled={save.isPending}
+					onClick={() => save.mutate("confirmed")}
+				>
+					Got it after all
+				</Button>
+			)}
+			{(isReceiver || isPayer) && (
+				<DeleteButton
+					ledgerId={ledger.id}
+					table="settlements"
+					id={settlement.id}
+					label="Remove settlement"
+					description="This can't be undone. What it was for stays owed."
+				/>
+			)}
+		</Section>
 	)
 }
 
@@ -100,6 +173,8 @@ function Removal({ settlement }: { settlement: Settlement }) {
 	})
 
 	if (settlement.removal_requested_at === null) {
+		// They can still say that it never arrived, which needs no approval
+		if (settlement.to_id === me && settlement.receipt === "unconfirmed") return null
 		if (isPayer) {
 			return (
 				<DeleteButton
