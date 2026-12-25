@@ -4,6 +4,7 @@ import type {
 	LedgerInput,
 	LedgerSummary,
 	NewLedgerInput,
+	PushSubscriptionInput,
 	RecordInput,
 	TransferInput,
 } from "~/schemas"
@@ -27,7 +28,12 @@ export const queryClient = new QueryClient({
 })
 
 async function request(method: string, path: string, body?: string) {
-	const response = await fetch(`/api${path}`, { method, body }).catch(() => {
+	// Lets the server leave this person out of the notification about their own change
+	const ledgerId = path.match(/^\/ledgers\/([^/]+)/)?.[1]
+	const me = ledgerId && localStorage.getItem(`me:${ledgerId}`)
+	const headers = me ? { "x-person-id": me } : undefined
+
+	const response = await fetch(`/api${path}`, { method, headers, body }).catch(() => {
 		throw new Error("Can't reach the server, check your connection")
 	})
 	if (response.ok) return response
@@ -89,6 +95,18 @@ export async function deleteEntry(ledgerId: string, table: "records" | "transfer
 
 export async function uploadImage(ledgerId: string, id: string, data: string) {
 	await request("PUT", `/ledgers/${ledgerId}/images/${id}`, data)
+}
+
+export async function getPushKey(): Promise<string> {
+	return (await request("GET", "/push-key")).json()
+}
+
+export async function savePushSubscription(ledgerId: string, input: PushSubscriptionInput) {
+	await request("PUT", `/ledgers/${ledgerId}/push-subscription`, JSON.stringify(input))
+}
+
+export async function deletePushSubscription(ledgerId: string, endpoint: string) {
+	await request("DELETE", `/ledgers/${ledgerId}/push-subscription`, JSON.stringify({ endpoint }))
 }
 
 export const imageUrl = (ledgerId: string, id: string) => `/api/ledgers/${ledgerId}/images/${id}`

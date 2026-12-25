@@ -4,6 +4,7 @@ import { Link } from "react-router"
 import { CopyLinkButton } from "@/components/copy-link-button"
 import { HeroMoney } from "@/components/money"
 import { Group, IconDisc, Page, Section } from "@/components/page"
+import { PushNotice } from "@/components/push-controls"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { byDate, formatDate } from "@/lib/dates"
@@ -87,6 +88,8 @@ export function LedgerChat() {
 					</Button>
 				</div>
 			</div>
+
+			<PushNotice ledgerId={ledger.id} me={me} />
 
 			{days.length ? (
 				<div

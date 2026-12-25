@@ -7,10 +7,12 @@ import { CurrencySelect } from "@/components/currency-select"
 import { EmojiPicker } from "@/components/emoji-picker"
 import { Group, Page, Section } from "@/components/page"
 import { PersonSelect } from "@/components/people"
+import { PushRow } from "@/components/push-controls"
 import { SubmitButton } from "@/components/submit-button"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { createLedger, saveLedger } from "@/lib/api"
+import { refreshPush } from "@/lib/push"
 import { useGoBack } from "@/lib/use-go-back"
 import type { LedgerContext } from "@/pages/ledger-layout"
 import { ledgerInput, newLedgerInput } from "~/schemas"
@@ -59,6 +61,7 @@ export function LedgerForm() {
 				})
 				if (error) throw new Error(error.issues[0]!.message)
 				await saveLedger(id, data)
+				if (data.password) await refreshPush(id, context.me)
 			} else {
 				const { data, error } = newLedgerInput.safeParse({ ...input, password, id })
 				if (error) throw new Error(error.issues[0]!.message)
@@ -85,6 +88,7 @@ export function LedgerForm() {
 						label="You are"
 						me={context.me}
 					/>
+					<PushRow ledgerId={ledger.id} me={context.me} />
 					<button
 						type="button"
 						className="font-row flex min-h-14 w-full items-center justify-between gap-3 px-4 text-[0.9375rem] text-tint-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"

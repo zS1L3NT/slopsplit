@@ -1,10 +1,14 @@
 import { useQueries, useQuery } from "@tanstack/react-query"
 import { Plus } from "lucide-react"
-import { Link } from "react-router"
-import { Group, IconDisc, LoadError, Loading, Page } from "@/components/page"
+import { Link, useNavigate } from "react-router"
+import { toast } from "sonner"
+import { InstallNotice } from "@/components/install-notice"
+import { Group, IconDisc, LoadError, Loading, Page, Section } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Input } from "@/components/ui/input"
 import { ledgerQuery, ledgersQuery } from "@/lib/api"
+import { isInstalled } from "@/lib/pwa"
 import { cn } from "@/lib/utils"
 import { balancesOf } from "~/ledger"
 import { formatMoney } from "~/money"
@@ -61,7 +65,44 @@ export function Ledgers() {
 					</Button>
 				</Empty>
 			)}
+
+			<InstallNotice />
+			{isInstalled && <OpenLink />}
 		</Page>
+	)
+}
+
+/** The installed app has no address bar, and iPhones open links in Safari instead of here. */
+function OpenLink() {
+	const navigate = useNavigate()
+
+	return (
+		<Section title="Have an invite link?">
+			<form
+				className="flex gap-2"
+				onSubmit={event => {
+					event.preventDefault()
+					const link = `${new FormData(event.currentTarget).get("link")}`
+					const path = link.match(/\/ledgers\/[0-9a-f-]{36}/)?.[0]
+					if (path) void navigate(path)
+					else toast.error("That isn't a ledger link")
+				}}
+			>
+				<Input
+					name="link"
+					aria-label="Invite link"
+					inputMode="url"
+					autoCapitalize="none"
+					autoComplete="off"
+					autoCorrect="off"
+					required
+					placeholder="Paste it here"
+				/>
+				<Button type="submit" variant="tint">
+					Open
+				</Button>
+			</form>
+		</Section>
 	)
 }
 

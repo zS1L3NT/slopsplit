@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query"
 import { ChevronRight } from "lucide-react"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Outlet, useOutletContext, useParams } from "react-router"
 import { Group, IconDisc, LoadError, Loading, Page } from "@/components/page"
 import { PersonAvatar } from "@/components/people"
 import { ledgerQuery } from "@/lib/api"
+import { refreshPush } from "@/lib/push"
 import { Unlock } from "@/pages/unlock"
 import type { Ledger } from "~/schemas"
 
@@ -17,6 +18,11 @@ export function LedgerLayout() {
 	const { ledgerId } = useParams() as { ledgerId: string }
 	const { data: ledger, error } = useQuery(ledgerQuery(ledgerId))
 	const [me, setMe] = useState(() => localStorage.getItem(`me:${ledgerId}`))
+
+	const isOpen = !!ledger
+	useEffect(() => {
+		if (isOpen && me) void refreshPush(ledgerId, me)
+	}, [isOpen, ledgerId, me])
 
 	const pick = (id: string) => {
 		localStorage.setItem(`me:${ledgerId}`, id)
