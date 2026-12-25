@@ -5,7 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "cf dev",
-		"build": "cf workers types && tsc -b && cf build",
+		"build": "cf workers types && tsc -b && vitest run && cf build",
 		"deploy": "bun run build && bun run migrate && cf deploy --prebuilt",
 		"migrate": "cf d1 migrations apply f2ff7271-416c-44ef-8eda-4b36d3dadba4",
 		"migrate:preview": "cf d1 migrations apply bb7dffd5-f681-42b0-b876-4cdd35cfb4f5",
