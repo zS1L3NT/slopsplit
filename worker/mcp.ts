@@ -1,7 +1,16 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import { z } from "zod"
-import { balancesOf, inLedgerCurrency, resolveSplits, settle, sharesOf } from "~/ledger"
+import {
+	balancesOf,
+	inLedgerCurrency,
+	outstandingOf,
+	resolveSplits,
+	settle,
+	settledAt,
+	shareSettlement,
+	sharesOf,
+} from "~/ledger"
 import {
 	CURRENCIES,
 	CURRENCY_CODES,
@@ -10,8 +19,19 @@ import {
 	parseDecimal,
 	toDecimalText,
 } from "~/money"
-import { type Ledger, PERCENT_DECIMALS, recordInput, SPLIT_MODES, transferInput } from "~/schemas"
-import { addToKeyring, loadLedger, saveRecord, saveTransfer } from "./ledgers"
+import { fetchRate } from "~/rates"
+import {
+	type Ledger,
+	type LedgerRecord,
+	PERCENT_DECIMALS,
+	type Person,
+	recordInput,
+	SPLIT_MODES,
+	type SplitMode,
+	type Transfer,
+	transferInput,
+} from "~/schemas"
+import { addToKeyring, deleteEntry, loadLedger, saveRecord, saveTransfer } from "./ledgers"
 
 type Summary = Pick<Ledger, "id" | "title" | "icon" | "currency">
 type Unlock = (ledgerId: string, password: string) => Promise<Summary & { access_key: string }>
@@ -25,17 +45,48 @@ const ledgerName = z
 		"The ledger's title or id, as list_ledgers shows. Can be left out when there is only one",
 	)
 
-const amount = z.string().describe('In normal units as typed, like "12.50" or "30000"')
 const person = z.string().describe("A person's name, as get_ledger lists them")
-const date = z.iso.date().optional().describe("YYYY-MM-DD, today in UTC when left out")
-const foreign = {
-	currency: z.enum(CURRENCY_CODES).optional().describe("Left out for the ledger's currency"),
+const entryFields = {
+	title: z.string(),
+	amount: z.string().describe('In normal units as typed, like "12.50" or "30000"'),
+	currency: z.enum(CURRENCY_CODES),
 	rate: z
 		.number()
 		.positive()
-		.optional()
-		.describe("How much one unit of `currency` is worth in the ledger's currency"),
+		.describe(
+			"How much one unit of `currency` is worth in the ledger's currency. " +
+				"Leave out to look it up, unless the user gives one",
+		),
+	date: z.iso.date().describe("YYYY-MM-DD"),
 }
+const recordFields = {
+	...entryFields,
+	payer: person.describe("Who paid, or who received the income"),
+	type: z.enum(["expense", "income"]),
+	split_mode: z
+		.enum(SPLIT_MODES)
+		.describe("amount: money each, percent: percent each, shares: weights like 1 or 2"),
+	split_between: z
+		.array(
+			z.object({
+				person,
+				value: z
+					.string()
+					.optional()
+					.describe("Their amount, percent or shares. Blank people share what is left"),
+			}),
+		)
+		.describe("Everyone in the split"),
+	icon: z.string().describe("One emoji"),
+}
+const transferFields = {
+	...entryFields,
+	from: person.describe("Who gave the money"),
+	to: person.describe("Who got it"),
+	record_id: z.uuid().describe("The record this pays for"),
+}
+
+type SplitBetween = z.infer<typeof recordFields.split_between>
 
 /** Answers one MCP request with a fresh server, so nothing is kept between requests. */
 export async function handleMcp(
@@ -151,25 +202,10 @@ export async function handleMcp(
 		},
 		async ({ ledger: ledgerId, limit }) => {
 			const ledger = await load(ledgerId)
-			const name = nameOf(ledger)
-			const money = (value: number) => formatMoney(value, ledger.currency)
 
 			const entries = [
-				...ledger.records.map(r => {
-					const shares = sharesOf(ledger, r, inLedgerCurrency(ledger, r))
-					const split = Object.entries(shares)
-						.map(([id, share]) => `${name(id)} ${money(share)}`)
-						.join(", ")
-					const verb = r.type === "expense" ? "paid by" : "received by"
-					return {
-						...r,
-						line: `${r.icon} ${r.title}: ${formatMoney(r.amount, r.currency)} ${verb} ${name(r.payer_id)}, split ${split} (record ${r.id})`,
-					}
-				}),
-				...ledger.transfers.map(t => ({
-					...t,
-					line: `${t.icon} ${t.title}: ${name(t.from_id)} paid ${name(t.to_id)} ${formatMoney(t.amount, t.currency)} (transfer ${t.id})`,
-				})),
+				...ledger.records.map(r => ({ ...r, line: recordLine(ledger, r) })),
+				...ledger.transfers.map(t => ({ ...t, line: transferLine(ledger, t) })),
 			]
 				.toSorted(
 					(a, b) =>
@@ -191,94 +227,157 @@ export async function handleMcp(
 	)
 
 	server.registerTool(
+		"get_record",
+		{
+			title: "Get record",
+			description:
+				"One record's details, the transfers linked to it, and who has paid their share back.",
+			inputSchema: { ledger: ledgerName, id: z.uuid().describe("From get_ledger") },
+			annotations: { readOnlyHint: true },
+		},
+		async ({ ledger: ledgerId, id }) => {
+			const ledger = await load(ledgerId)
+			const record = recordOf(ledger, id)
+			const name = nameOf(ledger)
+			const money = (value: number) => formatMoney(value, ledger.currency)
+
+			const outstanding = outstandingOf(ledger, record)
+			const settled = settledAt(ledger)
+			const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
+			const payer = name(record.payer_id)
+			const isExpense = record.type === "expense"
+
+			const stateOf = (personId: string) => {
+				const left = outstanding[personId]
+				if (left === undefined) return isExpense ? "paid for this" : "received this"
+				if (left < 0) return `overpaid by ${money(-left)}`
+				if (left === 0) return isExpense ? "paid back" : "paid out"
+
+				const settlement = shareSettlement(record, personId, settled, allSettled)
+				if (settlement === "settled") return "settled through balances"
+				if (settlement === "via-balances") {
+					return `${payer} is settled up, so this is now part of the group's balances`
+				}
+				return isExpense
+					? `still owes ${payer} ${money(left)}`
+					: `still owed ${money(left)} by ${payer}`
+			}
+
+			const shares = sharesOf(ledger, record, inLedgerCurrency(ledger, record))
+			const transfers = ledger.transfers.filter(t => t.record_id === id)
+			return text(
+				`${record.date} ${recordLine(ledger, record)}`,
+				`Split by ${record.split_mode}:`,
+				...Object.entries(shares).map(
+					([personId, share]) =>
+						`- ${name(personId)}: ${money(share)}, ${stateOf(personId)}`,
+				),
+				transfers.length ? "Linked transfers:" : "No linked transfers.",
+				...transfers.map(t => `- ${t.date} ${transferLine(ledger, t)}`),
+			)
+		},
+	)
+
+	server.registerTool(
 		"add_record",
 		{
 			title: "Add record",
 			description:
 				"Adds an expense someone paid for the group, or income someone received for it, and splits it. " +
-				"Leave split_between out to split equally between everyone.",
+				"Leave split_between out to split equally between everyone, currency out for the ledger's, " +
+				"and date out for today in UTC.",
 			inputSchema: {
 				ledger: ledgerName,
-				title: z.string(),
-				amount,
-				payer: person.describe("Who paid, or who received the income"),
-				type: z.enum(["expense", "income"]).default("expense"),
-				split_mode: z
-					.enum(SPLIT_MODES)
-					.default("shares")
-					.describe(
-						"amount: money each, percent: percent each, shares: weights like 1 or 2",
-					),
-				split_between: z
-					.array(
-						z.object({
-							person,
-							value: z
-								.string()
-								.optional()
-								.describe(
-									"Their amount, percent or shares. Blank people share what is left",
-								),
-						}),
-					)
-					.optional(),
-				...foreign,
-				date,
-				icon: z.string().default("🧾").describe("One emoji"),
+				...recordFields,
+				currency: recordFields.currency.optional(),
+				rate: recordFields.rate.optional(),
+				date: recordFields.date.optional(),
+				type: recordFields.type.default("expense"),
+				split_mode: recordFields.split_mode.default("shares"),
+				split_between: recordFields.split_between.optional(),
+				icon: recordFields.icon.default("🧾"),
 			},
 			annotations: { destructiveHint: false, idempotentHint: false },
 		},
 		async input => {
 			const ledger = await load(input.ledger)
-			const find = finder(ledger)
-			const { currency, rate } = currencyOf(ledger, input)
-			const total = parse(input.amount, currency)
+			const currency = input.currency ?? ledger.currency
+			const date = input.date ?? today()
+			const amount = parse(input.amount, currency)
 
-			const people = input.split_between?.map(s => find(s.person)) ?? ledger.people
-			const typed = Object.fromEntries(
-				(input.split_between ?? []).map(s => [find(s.person).id, s.value ?? ""]),
-			)
-			const split = resolveSplits(people, input.split_mode, typed, total, currency)
-			if (!split) throw new Error("A split value isn't a number this currency allows")
-			if (split.left) {
-				const left =
-					input.split_mode === "amount"
-						? formatMoney(Math.abs(split.left), currency)
-						: `${toDecimalText(Math.abs(split.left), PERCENT_DECIMALS)}%`
-				throw new Error(
-					`The split has ${left} ${split.left > 0 ? "left to split" : "too much"}`,
-				)
-			}
-
-			const { data, error } = recordInput.safeParse({
+			const data = check(recordInput, {
 				type: input.type,
 				title: input.title,
 				icon: input.icon,
-				amount: total,
+				amount,
 				currency,
-				rate,
-				date: input.date ?? today(),
+				rate: await rateOf(ledger, currency, date, input.rate),
+				date,
 				time: null,
-				payer_id: find(input.payer).id,
+				payer_id: finder(ledger)(input.payer).id,
 				split_mode: input.split_mode,
-				splits: split.splits,
+				splits: splitsOf(ledger, input.split_mode, input.split_between, amount, currency),
 				image_id: null,
 			})
-			if (error) throw new Error(error.issues[0]!.message)
 
 			const id = crypto.randomUUID()
 			await saveRecord(db, ledger.id, id, data)
+			return text(`Added ${recordLine(ledger, { ...data, id, created_at: 0 })}`)
+		},
+	)
 
-			const name = nameOf(ledger)
-			const record = { ...data, id, created_at: 0 }
-			const shares = sharesOf(ledger, record, inLedgerCurrency(ledger, record))
-			return text(
-				`Added ${data.icon} ${data.title} (record ${id}). Shares:`,
-				...Object.entries(shares).map(
-					([personId, share]) =>
-						`- ${name(personId)}: ${formatMoney(share, ledger.currency)}`,
-				),
-			)
+	server.registerTool(
+		"edit_record",
+		{
+			title: "Edit record",
+			description:
+				"Changes a record. Only pass what should change, the rest is kept. " +
+				"split_between replaces the whole split, so list everyone in it.",
+			inputSchema: {
+				ledger: ledgerName,
+				id: z.uuid().describe("From get_ledger"),
+				...z.object(recordFields).partial().shape,
+			},
+			annotations: { destructiveHint: true, idempotentHint: true },
+		},
+		async input => {
+			const ledger = await load(input.ledger)
+			const { id, created_at, ...record } = recordOf(ledger, input.id)
+			const { amount, currency, rate, date } = await editedEntry(ledger, record, input)
+			const mode = input.split_mode ?? record.split_mode
+
+			if (!input.split_between) {
+				if (mode !== record.split_mode) {
+					throw new Error("Changing split_mode needs split_between too")
+				}
+				if (
+					mode === "amount" &&
+					(amount !== record.amount || currency !== record.currency)
+				) {
+					throw new Error(
+						"This record is split by exact amounts, so changing the total needs split_between too",
+					)
+				}
+			}
+
+			const data = check(recordInput, {
+				...record,
+				type: input.type ?? record.type,
+				title: input.title ?? record.title,
+				icon: input.icon ?? record.icon,
+				amount,
+				currency,
+				rate,
+				date,
+				payer_id: input.payer ? finder(ledger)(input.payer).id : record.payer_id,
+				split_mode: mode,
+				splits: input.split_between
+					? splitsOf(ledger, mode, input.split_between, amount, currency)
+					: record.splits,
+			})
+
+			await saveRecord(db, ledger.id, id, data)
+			return text(`Saved ${recordLine(ledger, { ...data, id, created_at })}`)
 		},
 	)
 
@@ -288,43 +387,115 @@ export async function handleMcp(
 			title: "Add transfer",
 			description:
 				"Records money one person gave another, like paying back what they owe. " +
-				"Pass record_id when it pays for one record.",
+				"Pass record_id when it pays for one record. " +
+				"Leave currency out for the ledger's, and date out for today in UTC.",
 			inputSchema: {
 				ledger: ledgerName,
-				from: person.describe("Who gave the money"),
-				to: person.describe("Who got it"),
-				amount,
-				...foreign,
-				record_id: z.uuid().optional(),
-				date,
-				title: z.string().default("Transfer"),
+				...transferFields,
+				title: transferFields.title.default("Transfer"),
+				currency: transferFields.currency.optional(),
+				rate: transferFields.rate.optional(),
+				date: transferFields.date.optional(),
+				record_id: transferFields.record_id.optional(),
 			},
 			annotations: { destructiveHint: false, idempotentHint: false },
 		},
 		async input => {
 			const ledger = await load(input.ledger)
 			const find = finder(ledger)
-			const { currency, rate } = currencyOf(ledger, input)
+			const currency = input.currency ?? ledger.currency
+			const date = input.date ?? today()
 
-			const { data, error } = transferInput.safeParse({
+			const data = check(transferInput, {
 				title: input.title,
 				icon: "💸",
 				amount: parse(input.amount, currency),
 				currency,
-				rate,
-				date: input.date ?? today(),
+				rate: await rateOf(ledger, currency, date, input.rate),
+				date,
 				time: null,
 				from_id: find(input.from).id,
 				to_id: find(input.to).id,
-				record_id: input.record_id ?? null,
+				record_id: input.record_id ? recordOf(ledger, input.record_id).id : null,
 				image_id: null,
 			})
-			if (error) throw new Error(error.issues[0]!.message)
 
 			const id = crypto.randomUUID()
 			await saveTransfer(db, ledger.id, id, data)
+			return text(`Added ${transferLine(ledger, { ...data, id, created_at: 0 })}`)
+		},
+	)
+
+	server.registerTool(
+		"edit_transfer",
+		{
+			title: "Edit transfer",
+			description: "Changes a transfer. Only pass what should change, the rest is kept.",
+			inputSchema: {
+				ledger: ledgerName,
+				id: z.uuid().describe("From get_ledger"),
+				...z.object(transferFields).partial().shape,
+				record_id: transferFields.record_id
+					.nullish()
+					.describe("The record this pays for, or null to unlink it"),
+			},
+			annotations: { destructiveHint: true, idempotentHint: true },
+		},
+		async input => {
+			const ledger = await load(input.ledger)
+			const find = finder(ledger)
+			const transfer = ledger.transfers.find(t => t.id === input.id)
+			if (!transfer) throw new Error("No transfer with that id in this ledger")
+
+			const { id, created_at, ...rest } = transfer
+			const data = check(transferInput, {
+				...rest,
+				...(await editedEntry(ledger, transfer, input)),
+				title: input.title ?? transfer.title,
+				from_id: input.from ? find(input.from).id : transfer.from_id,
+				to_id: input.to ? find(input.to).id : transfer.to_id,
+				record_id: input.record_id
+					? recordOf(ledger, input.record_id).id
+					: input.record_id === null
+						? null
+						: transfer.record_id,
+			})
+
+			await saveTransfer(db, ledger.id, id, data)
+			return text(`Saved ${transferLine(ledger, { ...data, id, created_at })}`)
+		},
+	)
+
+	server.registerTool(
+		"delete_entry",
+		{
+			title: "Delete entry",
+			description:
+				"Deletes a record or transfer for everyone in the ledger, and can't be undone. " +
+				"Check with the user which entry they mean first.",
+			inputSchema: { ledger: ledgerName, id: z.uuid().describe("From get_ledger") },
+			annotations: { destructiveHint: true, idempotentHint: false },
+		},
+		async ({ ledger: ledgerId, id }) => {
+			const ledger = await load(ledgerId)
+
+			const transfer = ledger.transfers.find(t => t.id === id)
+			if (transfer) {
+				await deleteEntry(db, "transfers", ledger.id, id)
+				return text(`Deleted ${transferLine(ledger, transfer)}`)
+			}
+
+			const record = recordOf(ledger, id)
+			await deleteEntry(db, "records", ledger.id, id)
+			const linked = ledger.transfers.filter(t => t.record_id === id)
 			return text(
-				`Added: ${input.from} paid ${input.to} ${formatMoney(data.amount, currency)} (transfer ${id})`,
+				`Deleted ${recordLine(ledger, record)}`,
+				...(linked.length
+					? [
+							"Its transfers are kept and still count towards balances:",
+							...linked.map(t => `- ${transferLine(ledger, t)}`),
+						]
+					: []),
 			)
 		},
 	)
@@ -408,11 +579,94 @@ function finder(ledger: Ledger) {
 	}
 }
 
-function currencyOf(ledger: Ledger, input: { currency?: Currency; rate?: number }) {
-	const currency = input.currency ?? ledger.currency
-	if (currency === ledger.currency) return { currency, rate: 1 }
-	if (!input.rate) throw new Error(`Give the rate from ${currency} to ${ledger.currency}`)
-	return { currency, rate: input.rate }
+function recordOf(ledger: Ledger, id: string) {
+	const record = ledger.records.find(r => r.id === id)
+	if (!record) throw new Error("No record with that id in this ledger")
+	return record
+}
+
+function recordLine(ledger: Ledger, record: LedgerRecord) {
+	const name = nameOf(ledger)
+	const split = Object.entries(sharesOf(ledger, record, inLedgerCurrency(ledger, record)))
+		.map(([id, share]) => `${name(id)} ${formatMoney(share, ledger.currency)}`)
+		.join(", ")
+	const verb = record.type === "expense" ? "paid by" : "received by"
+
+	return `${record.icon} ${record.title}: ${moneyOf(ledger, record)} ${verb} ${name(record.payer_id)}, split ${split} (record ${record.id})`
+}
+
+function transferLine(ledger: Ledger, transfer: Transfer) {
+	const name = nameOf(ledger)
+	return `${transfer.icon} ${transfer.title}: ${name(transfer.from_id)} paid ${name(transfer.to_id)} ${moneyOf(ledger, transfer)} (transfer ${transfer.id})`
+}
+
+/** Foreign amounts also show what they came to, so a wrong rate is easy to spot. */
+function moneyOf(ledger: Ledger, entry: LedgerRecord | Transfer) {
+	const money = formatMoney(entry.amount, entry.currency)
+	if (entry.currency === ledger.currency) return money
+	return `${money} (${formatMoney(inLedgerCurrency(ledger, entry), ledger.currency)} at ${entry.rate})`
+}
+
+async function rateOf(ledger: Ledger, currency: Currency, date: string, given?: number) {
+	if (currency === ledger.currency) return 1
+
+	const rate = given ?? (await fetchRate(currency, ledger.currency, date))
+	if (!rate) {
+		throw new Error(
+			`Couldn't look up the rate from ${currency} to ${ledger.currency}, so ask the user for it`,
+		)
+	}
+	return rate
+}
+
+/** Like the app, an edit keeps the saved rate unless the currency changes. */
+async function editedEntry(
+	ledger: Ledger,
+	entry: Pick<Transfer, "amount" | "currency" | "rate" | "date">,
+	input: { amount?: string; currency?: Currency; rate?: number; date?: string },
+) {
+	const currency = input.currency ?? entry.currency
+	if (currency !== entry.currency && !input.amount) {
+		throw new Error("Changing the currency needs the amount too")
+	}
+
+	const date = input.date ?? entry.date
+	const kept = currency === entry.currency ? entry.rate : undefined
+	return {
+		amount: input.amount ? parse(input.amount, currency) : entry.amount,
+		currency,
+		rate: await rateOf(ledger, currency, date, input.rate ?? kept),
+		date,
+	}
+}
+
+function splitsOf(
+	ledger: Ledger,
+	mode: SplitMode,
+	between: SplitBetween | undefined,
+	amount: number,
+	currency: Currency,
+) {
+	const find = finder(ledger)
+	const people: Person[] = between?.map(s => find(s.person)) ?? ledger.people
+	const typed = Object.fromEntries((between ?? []).map(s => [find(s.person).id, s.value ?? ""]))
+
+	const split = resolveSplits(people, mode, typed, amount, currency)
+	if (!split) throw new Error("A split value isn't a number this currency allows")
+	if (split.left) {
+		const left =
+			mode === "amount"
+				? formatMoney(Math.abs(split.left), currency)
+				: `${toDecimalText(Math.abs(split.left), PERCENT_DECIMALS)}%`
+		throw new Error(`The split has ${left} ${split.left > 0 ? "left to split" : "too much"}`)
+	}
+	return split.splits
+}
+
+function check<T extends z.ZodType>(schema: T, value: z.input<T>) {
+	const { data, error } = schema.safeParse(value)
+	if (error) throw new Error(error.issues[0]!.message)
+	return data
 }
 
 function parse(text: string, currency: Currency) {

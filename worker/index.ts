@@ -10,7 +10,7 @@ import {
 	transferInput,
 	unlockInput,
 } from "~/schemas"
-import { bumpVersion, deleteImage, loadLedger, saveRecord, saveTransfer, upsert } from "./ledgers"
+import { deleteEntry, loadLedger, saveRecord, saveTransfer, upsert } from "./ledgers"
 import { handleMcp } from "./mcp"
 import { oauth } from "./oauth"
 import { checkPassword, hashKey, hashPassword, newAccessKey } from "./passwords"
@@ -227,11 +227,7 @@ app.delete(`${LEDGER}/:table{records|transfers}/:id`, async c => {
 		table: "records" | "transfers"
 	}
 
-	await c.env.DB.batch([
-		deleteImage(c.env.DB, table, ledgerId, id, null),
-		c.env.DB.prepare(`DELETE FROM ${table} WHERE id = ? AND ledger_id = ?`).bind(id, ledgerId),
-		bumpVersion(c.env.DB, ledgerId),
-	])
+	await deleteEntry(c.env.DB, table, ledgerId, id)
 	return c.body(null, 204)
 })
 

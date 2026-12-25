@@ -9,9 +9,9 @@ import { Button } from "@/components/ui/button"
 import { imageUrl, uploadImage } from "@/lib/api"
 import { toDate, toTime } from "@/lib/dates"
 import { compressImage } from "@/lib/images"
-import { fetchRate } from "@/lib/rates"
 import { cn } from "@/lib/utils"
 import { CURRENCIES, type Currency, convert, formatMoney, parseDecimal } from "~/money"
+import { fetchRate } from "~/rates"
 import type { Ledger, LedgerRecord, Transfer } from "~/schemas"
 
 function parseRate(text: string) {

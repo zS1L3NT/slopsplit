@@ -72,6 +72,20 @@ export async function saveTransfer(
 	])
 }
 
+/** Deleting a record keeps its transfers, which stop being linked to it. */
+export async function deleteEntry(
+	db: D1Database,
+	table: "records" | "transfers",
+	ledgerId: string,
+	id: string,
+) {
+	await db.batch([
+		deleteImage(db, table, ledgerId, id, null),
+		db.prepare(`DELETE FROM ${table} WHERE id = ? AND ledger_id = ?`).bind(id, ledgerId),
+		bumpVersion(db, ledgerId),
+	])
+}
+
 export function addToKeyring(
 	db: D1Database,
 	keyringId: string,
@@ -100,12 +114,12 @@ export function upsert(db: D1Database, table: string, row: Record<string, string
 		.bind(...Object.values(row))
 }
 
-export function bumpVersion(db: D1Database, ledgerId: string) {
+function bumpVersion(db: D1Database, ledgerId: string) {
 	return db.prepare("UPDATE ledgers SET version = version + 1 WHERE id = ?").bind(ledgerId)
 }
 
 /** Deletes an entry's current image, unless it's the one being kept. */
-export function deleteImage(
+function deleteImage(
 	db: D1Database,
 	table: "records" | "transfers",
 	ledgerId: string,
