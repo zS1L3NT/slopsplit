@@ -1,5 +1,5 @@
 import { ArrowLeftRight, Plus, Scale, Settings } from "lucide-react"
-import { useLayoutEffect, useRef } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 import { CopyLinkButton } from "@/components/copy-link-button"
 import { HeroMoney } from "@/components/money"
@@ -12,14 +12,15 @@ import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
 import {
 	balancesOf,
+	closedState,
 	inLedgerCurrency,
 	outstandingOf,
 	settledAt,
-	shareSettlement,
+	settledText,
 	sharesOf,
 } from "~/ledger"
 import { formatMoney } from "~/money"
-import type { Ledger, LedgerRecord, Transfer } from "~/schemas"
+import type { Ledger, LedgerRecord, Settlement } from "~/schemas"
 
 // Where the list was when an entry was opened, so back navigation returns to the same spot
 let opened: { ledgerId: string; count: number; y: number } | null = null
@@ -31,10 +32,20 @@ export function LedgerChat() {
 	const allSettled = Object.values(balances).every(b => b === 0)
 	const settled = settledAt(ledger)
 
-	// Newest first; linked transfers only show inside their record
-	const entries = [...ledger.records, ...ledger.transfers.filter(t => !t.record_id)]
-		.sort(byDate)
-		.reverse()
+	const [hidden, setHidden] = useState(
+		() => localStorage.getItem(`hide-settlements:${ledger.id}`) === "1",
+	)
+	const toggleHidden = () => {
+		localStorage.setItem(`hide-settlements:${ledger.id}`, hidden ? "0" : "1")
+		setHidden(!hidden)
+	}
+	// A settlement waiting for this person's approval always shows
+	const shown = ledger.settlements.filter(
+		s => !hidden || (s.removal_requested_at !== null && s.from_id === me),
+	)
+
+	// Newest first
+	const entries = [...ledger.records, ...shown].sort(byDate).reverse()
 
 	const count = useRef(entries.length)
 	count.current = entries.length
@@ -43,7 +54,7 @@ export function LedgerChat() {
 		window.scrollTo(0, isBack ? opened!.y : 0)
 	}, [ledger.id])
 
-	const days: { date: string; items: (LedgerRecord | Transfer)[] }[] = []
+	const days: { date: string; items: (LedgerRecord | Settlement)[] }[] = []
 	for (const entry of entries) {
 		const last = days[days.length - 1]
 		if (last?.date === entry.date) last.items.push(entry)
@@ -82,14 +93,24 @@ export function LedgerChat() {
 						</Link>
 					</Button>
 					<Button variant="tint" asChild>
-						<Link to="transfers/new">
-							<ArrowLeftRight /> Transfer
+						<Link to="settlements/new">
+							<ArrowLeftRight /> Settle up
 						</Link>
 					</Button>
 				</div>
 			</div>
 
 			<PushNotice ledgerId={ledger.id} me={me} />
+
+			{ledger.settlements.length > 0 && (
+				<button
+					type="button"
+					className="font-pill -my-2 self-end px-0.5 py-1 text-sm text-accent-blue hover:underline"
+					onClick={toggleHidden}
+				>
+					{hidden ? "Show settlements" : "Hide settlements"}
+				</button>
+			)}
 
 			{days.length ? (
 				<div
@@ -112,11 +133,11 @@ export function LedgerChat() {
 											allSettled={allSettled}
 										/>
 									) : (
-										<TransferRow
+										<SettlementRow
 											key={entry.id}
 											ledger={ledger}
 											me={me}
-											transfer={entry}
+											settlement={entry}
 										/>
 									),
 								)}
@@ -166,7 +187,9 @@ function RecordRow({
 	const payerName = isMine
 		? "You"
 		: (ledger.people.find(p => p.id === record.payer_id)?.name ?? "Someone")
-	const linked = ledger.transfers.filter(t => t.record_id === record.id).length
+	const linked = ledger.settlements.filter(s =>
+		s.records.some(r => r.record_id === record.id),
+	).length
 
 	const total = inLedgerCurrency(ledger, record)
 	const shares = sharesOf(ledger, record, total)
@@ -193,7 +216,7 @@ function RecordRow({
 				} else if (left === 0) {
 					anyLinkedPaid = true
 				} else {
-					const state = shareSettlement(record, personId, settled, allSettled)
+					const state = closedState(record, personId, settled, allSettled)
 					if (state === "settled") anySettled = true
 					else if (state === "via-balances") anyViaBalances = true
 					else openLeft += left
@@ -219,7 +242,7 @@ function RecordRow({
 		} else if (left === 0) {
 			statusText = "Paid back"
 		} else {
-			const state = shareSettlement(record, me, settled, allSettled)
+			const state = closedState(record, me, settled, allSettled)
 			if (state === "settled") {
 				statusText = "Settled"
 			} else if (state === "via-balances") {
@@ -243,7 +266,7 @@ function RecordRow({
 				</div>
 				<div className="font-detail truncate text-[0.8125rem] text-muted-foreground">
 					{payerName} {isExpense ? "paid" : "received"}
-					{linked > 0 && ` · ${linked} ${linked === 1 ? "payment" : "payments"}`}
+					{linked > 0 && ` · ${linked} ${linked === 1 ? "settlement" : "settlements"}`}
 				</div>
 			</div>
 			<div className="shrink-0 text-right">
@@ -266,15 +289,23 @@ function RecordRow({
 	)
 }
 
-function TransferRow({ ledger, me, transfer }: { ledger: Ledger; me: string; transfer: Transfer }) {
+function SettlementRow({
+	ledger,
+	me,
+	settlement,
+}: {
+	ledger: Ledger
+	me: string
+	settlement: Settlement
+}) {
 	const name = (id: string) =>
 		id === me ? "You" : (ledger.people.find(p => p.id === id)?.name ?? "Someone")
-	const from = name(transfer.from_id)
-	const to = transfer.to_id === me ? "you" : name(transfer.to_id)
+	const from = name(settlement.from_id)
+	const to = settlement.to_id === me ? "you" : name(settlement.to_id)
 
 	return (
 		<Link
-			to={`transfers/${transfer.id}`}
+			to={`settlements/${settlement.id}`}
 			className="flex min-h-16 items-center gap-3 px-4 py-3 transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
 		>
 			<IconDisc className="bg-tint text-tint-foreground">
@@ -282,14 +313,18 @@ function TransferRow({ ledger, me, transfer }: { ledger: Ledger; me: string; tra
 			</IconDisc>
 			<div className="min-w-0 flex-1">
 				<div className="font-row truncate text-[0.9375rem] leading-snug">
-					{transfer.title}
+					{from} paid {to}
 				</div>
 				<div className="font-detail truncate text-[0.8125rem] text-muted-foreground">
-					{from} paid {to}
+					{settlement.removal_requested_at === null
+						? settledText(ledger, settlement)
+						: settlement.from_id === me
+							? "Approve removing this?"
+							: "Removal requested"}
 				</div>
 			</div>
 			<div className="font-row tnum shrink-0 text-[0.9375rem] leading-snug">
-				{formatMoney(transfer.amount, transfer.currency)}
+				{formatMoney(settlement.amount, settlement.currency)}
 			</div>
 		</Link>
 	)

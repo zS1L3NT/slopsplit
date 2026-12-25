@@ -8,9 +8,9 @@ import { imageUrl } from "@/lib/api"
 import { formatDate, formatTime } from "@/lib/dates"
 import { inLedgerCurrency } from "~/ledger"
 import { formatMoney } from "~/money"
-import type { Ledger, LedgerRecord, Transfer } from "~/schemas"
+import type { Ledger, LedgerRecord, Settlement } from "~/schemas"
 
-/** The parts of a details page that records and transfers share. */
+/** The parts of a details page that records and settlements share. */
 export function EntryPage({
 	ledger,
 	entry,
@@ -18,7 +18,7 @@ export function EntryPage({
 	children,
 }: {
 	ledger: Ledger
-	entry: LedgerRecord | Transfer
+	entry: LedgerRecord | Settlement
 	subtitle?: ReactNode
 	children: ReactNode
 }) {

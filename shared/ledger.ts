@@ -6,13 +6,14 @@ import {
 	PERCENT_DECIMALS,
 	type Person,
 	type RecordInput,
+	type Settlement,
+	type SettlementInput,
 	type SplitMode,
-	type Transfer,
 } from "./schemas"
 
 type Amounts = Record<string, number>
 
-export function inLedgerCurrency(ledger: Ledger, entry: LedgerRecord | Transfer) {
+export function inLedgerCurrency(ledger: Ledger, entry: LedgerRecord | SettlementInput) {
 	return convert(entry.amount, entry.currency, ledger.currency, entry.rate)
 }
 
@@ -46,10 +47,10 @@ export function balancesOf(ledger: Ledger): Amounts {
 		}
 	}
 
-	for (const transfer of ledger.transfers) {
-		const total = inLedgerCurrency(ledger, transfer)
-		balances[transfer.from_id]! += total
-		balances[transfer.to_id]! -= total
+	for (const settlement of ledger.settlements) {
+		const total = inLedgerCurrency(ledger, settlement)
+		balances[settlement.from_id]! += total
+		balances[settlement.to_id]! -= total
 	}
 
 	return balances
@@ -61,13 +62,14 @@ export function outstandingOf(ledger: Ledger, record: LedgerRecord): Amounts {
 	delete outstanding[record.payer_id]
 
 	const sign = record.type === "expense" ? 1 : -1
-	for (const transfer of ledger.transfers.filter(t => t.record_id === record.id)) {
-		const total = sign * inLedgerCurrency(ledger, transfer)
-		if (transfer.to_id === record.payer_id && transfer.from_id in outstanding) {
-			outstanding[transfer.from_id]! -= total
+	for (const settlement of ledger.settlements) {
+		const part = settlement.records.find(r => r.record_id === record.id)
+		if (!part) continue
+		if (settlement.to_id === record.payer_id && settlement.from_id in outstanding) {
+			outstanding[settlement.from_id]! -= sign * part.amount
 		}
-		if (transfer.from_id === record.payer_id && transfer.to_id in outstanding) {
-			outstanding[transfer.to_id]! += total
+		if (settlement.from_id === record.payer_id && settlement.to_id in outstanding) {
+			outstanding[settlement.to_id]! += sign * part.amount
 		}
 	}
 
@@ -75,20 +77,20 @@ export function outstandingOf(ledger: Ledger, record: LedgerRecord): Amounts {
 }
 
 /**
- * When each person last reached zero via an unlinked transfer or when the entire ledger hit zero.
+ * When each person last reached zero via an unlinked settlement or when the entire ledger hit zero.
  * Single chronological pass so rendering stays O(n log n).
  */
 export function settledAt(ledger: Ledger): Amounts {
 	const settled: Amounts = {}
 	const balances: Amounts = Object.fromEntries(ledger.people.map(p => [p.id, 0]))
-	const entries = [...ledger.records, ...ledger.transfers].sort(
+	const entries = [...ledger.records, ...ledger.settlements].sort(
 		(a, b) => a.created_at - b.created_at,
 	)
 
 	let i = 0
 	while (i < entries.length) {
 		const time = entries[i]!.created_at
-		const unlinked: Transfer[] = []
+		const unlinked: Settlement[] = []
 
 		while (i < entries.length && entries[i]!.created_at === time) {
 			const entry = entries[i]!
@@ -102,7 +104,7 @@ export function settledAt(ledger: Ledger): Amounts {
 			} else {
 				balances[entry.from_id]! += total
 				balances[entry.to_id]! -= total
-				if (!entry.record_id) unlinked.push(entry)
+				if (!entry.records.length) unlinked.push(entry)
 			}
 			i++
 		}
@@ -110,8 +112,8 @@ export function settledAt(ledger: Ledger): Amounts {
 		if (Object.values(balances).every(b => b === 0)) {
 			for (const person of ledger.people) settled[person.id] = time
 		} else {
-			for (const payment of unlinked) {
-				for (const id of [payment.from_id, payment.to_id]) {
+			for (const settlement of unlinked) {
+				for (const id of [settlement.from_id, settlement.to_id]) {
 					if (balances[id] === 0) settled[id] = time
 				}
 			}
@@ -127,7 +129,7 @@ export function settledAt(ledger: Ledger): Amounts {
  * - "via-balances": only the payer reached zero; this person still owes the group.
  * - null: still open on this record.
  */
-export function shareSettlement(
+export function closedState(
 	record: LedgerRecord,
 	personId: string,
 	settled: Amounts,
@@ -141,26 +143,86 @@ export function shareSettlement(
 	return null
 }
 
-/** Payments that clear every balance: at most one fewer than the number of people. */
+/** Settlements that clear every balance: at most one fewer than the number of people. */
 export function settle(balances: Amounts) {
 	const left = Object.entries(balances).map(([id, amount]) => ({ id, amount }))
-	const payments: { from_id: string; to_id: string; amount: number }[] = []
+	const settlements: { from_id: string; to_id: string; amount: number }[] = []
 
 	while (true) {
 		const debtors = left.filter(l => l.amount < 0).sort((a, b) => a.amount - b.amount)
 		const creditors = left.filter(l => l.amount > 0).sort((a, b) => b.amount - a.amount)
-		if (!debtors[0] || !creditors[0]) return payments
+		if (!debtors[0] || !creditors[0]) return settlements
 
-		// Two people who cancel out exactly are cleared by a single payment
+		// Two people who cancel out exactly are cleared by a single settlement
 		const exact = debtors.find(d => creditors.some(c => c.amount === -d.amount))
 		const from = exact ?? debtors[0]
 		const to = (exact && creditors.find(c => c.amount === -exact.amount)) ?? creditors[0]
 		const amount = Math.min(-from.amount, to.amount)
 
-		payments.push({ from_id: from.id, to_id: to.id, amount })
+		settlements.push({ from_id: from.id, to_id: to.id, amount })
 		from.amount += amount
 		to.amount -= amount
 	}
+}
+
+/**
+ * The records still open between two people, and what `fromId` owes `toId` on each.
+ * Negative where `toId` owes `fromId`, so that one settlement can take it off the total.
+ */
+export function openBetween(ledger: Ledger, fromId: string, toId: string) {
+	const settled = settledAt(ledger)
+	const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
+
+	return ledger.records.flatMap(record => {
+		if (record.payer_id !== fromId && record.payer_id !== toId) return []
+		const otherId = record.payer_id === fromId ? toId : fromId
+		const left = outstandingOf(ledger, record)[otherId]
+		if (!left || closedState(record, otherId, settled, allSettled)) return []
+
+		const isOwed = (record.payer_id === toId) === (record.type === "expense")
+		return [{ record, amount: isOwed ? left : -left }]
+	})
+}
+
+/** Why a new settlement can't be saved, or null when its records add up and are still open. */
+export function settlementProblem(ledger: Ledger, input: SettlementInput) {
+	if (!input.records.length) return null
+
+	const total = convert(input.amount, input.currency, ledger.currency, input.rate)
+	if (input.records.reduce((acc, r) => acc + r.amount, 0) !== total) {
+		return "The records don't add up to the settlement"
+	}
+
+	const open = new Map(
+		openBetween(ledger, input.from_id, input.to_id).map(o => [o.record.id, o.amount]),
+	)
+	const fits = input.records.every(r => {
+		const left = open.get(r.record_id) ?? 0
+		return Math.sign(left) === Math.sign(r.amount) && Math.abs(r.amount) <= Math.abs(left)
+	})
+	return fits ? null : "Less is left on one of these records now, so go back and start again"
+}
+
+/** Everyone with records open between them, and who has to pay whom once those are netted off. */
+export function openPairs(ledger: Ledger) {
+	return ledger.people.flatMap((a, i) =>
+		ledger.people.slice(i + 1).flatMap(b => {
+			const open = openBetween(ledger, a.id, b.id)
+			const net = open.reduce((acc, o) => acc + o.amount, 0)
+			if (!net) return []
+
+			const [from, to] = net > 0 ? [a, b] : [b, a]
+			return [{ from_id: from.id, to_id: to.id, amount: Math.abs(net), count: open.length }]
+		}),
+	)
+}
+
+/** What a settlement was for, like "Settled 3 records". */
+export function settledText(ledger: Pick<Ledger, "records">, settlement: SettlementInput) {
+	const [first, ...others] = settlement.records
+	if (!first) return "Settled balances"
+	if (others.length) return `Settled ${settlement.records.length} records`
+	return `Settled ${ledger.records.find(r => r.id === first.record_id)?.title ?? "1 record"}`
 }
 
 /** Turns the split form into stored splits. People left blank share whatever nobody typed. */

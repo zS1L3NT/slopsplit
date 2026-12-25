@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
 import { CurrencySelect } from "@/components/currency-select"
 import { EmojiPicker } from "@/components/emoji-picker"
+import { HeroMoney } from "@/components/money"
 import { Group } from "@/components/page"
 import { Button } from "@/components/ui/button"
 import { imageUrl, uploadImage } from "@/lib/api"
@@ -12,7 +13,7 @@ import { compressImage } from "@/lib/images"
 import { cn } from "@/lib/utils"
 import { CURRENCIES, type Currency, convert, formatMoney, parseDecimal } from "~/money"
 import { fetchRate } from "~/rates"
-import type { Ledger, LedgerRecord, Transfer } from "~/schemas"
+import type { Ledger, LedgerRecord, Settlement } from "~/schemas"
 
 function parseRate(text: string) {
 	const cleaned = text.trim().replaceAll(/\s+/g, "")
@@ -33,11 +34,13 @@ function formatInputAmount(amount: number, currency: Currency) {
 	}).format(amount / 10 ** decimals)
 }
 
-/** The state that records and transfers share. */
+/** The state that records and settlements share. */
 export function useEntry(
 	ledger: Ledger,
-	entry: LedgerRecord | Transfer | undefined,
+	entry: LedgerRecord | Settlement | undefined,
 	defaults: { title: string; icon: string; amount?: string; fallbackTitle?: string },
+	/** An amount nobody types, like what a settlement's records add up to. */
+	fixed?: { amount: number; currency: Currency },
 ) {
 	const [draft, setDraft] = useState(() => ({
 		title: entry?.title ?? defaults.title,
@@ -55,21 +58,23 @@ export function useEntry(
 		} | null,
 	}))
 
-	const isForeign = draft.currency !== ledger.currency
+	const currency = fixed?.currency ?? draft.currency
+	const isForeign = currency !== ledger.currency
 	const lookup = useQuery({
-		queryKey: ["rate", draft.currency, ledger.currency, draft.date],
-		queryFn: () => fetchRate(draft.currency, ledger.currency, draft.date),
+		queryKey: ["rate", currency, ledger.currency, draft.date],
+		queryFn: () => fetchRate(currency, ledger.currency, draft.date),
 		enabled: isForeign && !!draft.date,
 		staleTime: Number.POSITIVE_INFINITY,
 	})
 
-	const amount = parseDecimal(draft.amount, CURRENCIES[draft.currency])
+	const amount = fixed ? fixed.amount : parseDecimal(draft.amount, CURRENCIES[currency])
 	const hasManualRate = draft.rate.trim().length > 0
 	const manualRate = hasManualRate ? parseRate(draft.rate) : null
 	const rate = isForeign ? (hasManualRate ? manualRate : (lookup.data ?? null)) : 1
 
 	return {
 		ledger,
+		fixed,
 		draft,
 		lookup,
 		amount,
@@ -92,7 +97,7 @@ export function useEntry(
 				title: resolvedTitle,
 				icon: draft.icon,
 				amount,
-				currency: draft.currency,
+				currency,
 				rate,
 				date: draft.date,
 				time: draft.time || null,
@@ -114,7 +119,7 @@ export function useEntry(
 					title: draft.title.trim() || defaults.fallbackTitle || "",
 					icon: draft.icon,
 					amount,
-					currency: draft.currency,
+					currency,
 					rate,
 					date: draft.date,
 					time: draft.time || null,
@@ -135,6 +140,7 @@ export function EntryFields({
 	children,
 	placeholder = "What was it for?",
 	titleRequired = true,
+	photoLabel = "Add photo",
 }: {
 	entry: Entry
 	/** Extra rows rendered inside the main details card (e.g. Paid by, From/To). */
@@ -143,17 +149,33 @@ export function EntryFields({
 	children?: ReactNode
 	placeholder?: string
 	titleRequired?: boolean
+	photoLabel?: string
 }) {
-	const { ledger, draft, lookup, amount, rate, hasManualRate, invalidRate, isForeign, update } =
-		entry
+	const {
+		ledger,
+		fixed,
+		draft,
+		lookup,
+		amount,
+		rate,
+		hasManualRate,
+		invalidRate,
+		isForeign,
+		update,
+	} = entry
 
 	return (
 		<>
-			<div className="flex flex-col items-center gap-1.5">
+			{fixed && (
+				<div className="py-2 text-center">
+					<HeroMoney amount={fixed.amount} currency={fixed.currency} />
+				</div>
+			)}
+			<div className={cn("flex flex-col items-center gap-1.5", fixed && "hidden")}>
 				<input
 					id="amount"
 					aria-label="Amount"
-					required
+					required={!fixed}
 					inputMode={CURRENCIES[draft.currency] ? "decimal" : "numeric"}
 					autoComplete="off"
 					placeholder="0"
@@ -186,7 +208,7 @@ export function EntryFields({
 				)}
 			</div>
 
-			{isForeign && (
+			{isForeign && !fixed && (
 				<Group inset="flush">
 					<div className="font-row tnum flex min-h-14 items-center gap-2 px-4 text-[0.9375rem] transition-colors focus-within:bg-secondary/40">
 						<span className="shrink-0 text-muted-foreground">1 {draft.currency} =</span>
@@ -278,7 +300,7 @@ export function EntryFields({
 					</div>
 				</div>
 
-				{!draft.image && <AddPhotoRow entry={entry} />}
+				{!draft.image && <AddPhotoRow entry={entry} label={photoLabel} />}
 			</Group>
 
 			{draft.image && (
@@ -310,13 +332,13 @@ export function EntryFields({
 	)
 }
 
-function AddPhotoRow({ entry: { update } }: { entry: Entry }) {
+function AddPhotoRow({ entry: { update }, label }: { entry: Entry; label: string }) {
 	const [compressing, setCompressing] = useState(false)
 
 	return (
 		<label className="font-detail relative flex min-h-13 cursor-pointer items-center gap-3 px-4 text-sm text-muted-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary has-focus-visible:bg-secondary">
 			<ImagePlus className="size-4 shrink-0" />
-			{compressing ? "Preparing photo…" : "Add photo"}
+			{compressing ? "Preparing photo…" : label}
 			<input
 				type="file"
 				accept="image/*"

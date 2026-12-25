@@ -1,6 +1,7 @@
 import { HTTPException } from "hono/http-exception"
-import { deletedText, savedRecordText, savedTransferText } from "~/notifications"
-import type { Ledger, LedgerRecord, RecordInput, Transfer, TransferInput } from "~/schemas"
+import { settlementProblem } from "~/ledger"
+import { addedSettlementText, deletedText, removalText, savedRecordText } from "~/notifications"
+import type { Ledger, LedgerRecord, RecordInput, Settlement, SettlementInput } from "~/schemas"
 import { type Caller, notify } from "./notifications"
 
 /** The whole ledger, as the app and the MCP server both read it. */
@@ -8,18 +9,22 @@ export async function loadLedger(
 	db: D1Database,
 	ledger: Pick<Ledger, "id" | "title" | "icon" | "currency">,
 ): Promise<Ledger> {
-	const [people, records, splits, transfers] = await db.batch<Record<string, unknown>>(
+	const [people, records, splits, settlements, parts] = await db.batch<Record<string, unknown>>(
 		[
 			"SELECT id, name FROM people WHERE ledger_id = ? ORDER BY position",
 			"SELECT * FROM records WHERE ledger_id = ?",
 			`SELECT record_splits.* FROM record_splits
 			JOIN records ON records.id = record_splits.record_id
 			WHERE records.ledger_id = ?`,
-			"SELECT * FROM transfers WHERE ledger_id = ?",
+			"SELECT * FROM settlements WHERE ledger_id = ?",
+			`SELECT settlement_records.* FROM settlement_records
+			JOIN settlements ON settlements.id = settlement_records.settlement_id
+			WHERE settlements.ledger_id = ?`,
 		].map(sql => db.prepare(sql).bind(ledger.id)),
 	)
 
 	const splitsByRecord = Map.groupBy(splits!.results, s => s.record_id)
+	const partsBySettlement = Map.groupBy(parts!.results, p => p.settlement_id)
 	return {
 		...ledger,
 		people: people!.results as Ledger["people"],
@@ -30,9 +35,13 @@ export async function loadLedger(
 				value,
 			})),
 		})) as Ledger["records"],
-		transfers: transfers!.results.map(
-			({ ledger_id, ...transfer }) => transfer,
-		) as Ledger["transfers"],
+		settlements: settlements!.results.map(({ ledger_id, ...settlement }) => ({
+			...settlement,
+			records: (partsBySettlement.get(settlement.id) ?? []).map(({ record_id, amount }) => ({
+				record_id,
+				amount,
+			})),
+		})) as Ledger["settlements"],
 	}
 }
 
@@ -66,38 +75,112 @@ export async function saveRecord(
 	)
 }
 
-export async function saveTransfer(
+/**
+ * Adds a settlement, or changes the note, date or photo of one. Its money never changes, because
+ * that would be a way around needing the payer's approval to remove it.
+ */
+export async function saveSettlement(
+	db: D1Database,
+	caller: Caller,
+	{ id: ledgerId, ...ledger }: Pick<Ledger, "id" | "title" | "icon" | "currency">,
+	id: string,
+	input: SettlementInput,
+	{ needsPhoto }: { needsPhoto: boolean },
+) {
+	const { records, ...settlement } = input
+
+	await checkNotElsewhere(db, ledgerId, "settlements", id)
+	await checkBelongs(db, ledgerId, "people", [settlement.from_id, settlement.to_id])
+	await checkBelongs(
+		db,
+		ledgerId,
+		"records",
+		records.map(r => r.record_id),
+	)
+	await checkBelongs(db, ledgerId, "images", [settlement.image_id])
+
+	const current = await loadLedger(db, { id: ledgerId, ...ledger })
+	const before = current.settlements.find(s => s.id === id)
+	if (needsPhoto && !settlement.image_id && (!before || before.image_id)) {
+		throw new HTTPException(400, { message: "Attach a screenshot of the settlement" })
+	}
+	if (before && moneyOf(before) !== moneyOf(input)) {
+		throw new HTTPException(409, {
+			message: "A settlement's money can't be changed, so remove it and add it again",
+		})
+	}
+	const problem = before ? null : settlementProblem(current, input)
+	if (problem) throw new HTTPException(409, { message: problem })
+
+	await db.batch([
+		deleteImage(db, "settlements", ledgerId, id, settlement.image_id),
+		upsert(db, "settlements", {
+			id,
+			ledger_id: ledgerId,
+			...settlement,
+			created_at: Date.now(),
+		}),
+		...(before ? [] : records).map(part =>
+			db
+				.prepare(
+					`INSERT INTO settlement_records (settlement_id, record_id, amount) VALUES (?, ?, ?)
+					ON CONFLICT DO NOTHING`,
+				)
+				.bind(id, part.record_id, part.amount),
+		),
+		bumpVersion(db, ledgerId),
+	])
+	if (!before) {
+		notify(db, caller, ledgerId, { path: `/settlements/${id}`, tag: id }, (people, actor) =>
+			addedSettlementText(people, actor, input),
+		)
+	}
+}
+
+/** Asks the person who paid to approve removing a settlement, or drops that request. */
+export async function requestRemoval(
 	db: D1Database,
 	caller: Caller,
 	ledgerId: string,
 	id: string,
-	transfer: TransferInput,
+	requested: boolean,
 ) {
-	await checkNotElsewhere(db, ledgerId, "transfers", id)
-	await checkBelongs(db, ledgerId, "people", [transfer.from_id, transfer.to_id])
-	await checkBelongs(db, ledgerId, "records", [transfer.record_id])
-	await checkBelongs(db, ledgerId, "images", [transfer.image_id])
-	const before = await findTransfer(db, ledgerId, id)
+	const settlement = await findSettlement(db, ledgerId, id)
+	if (!settlement) throw new HTTPException(404, { message: "This settlement doesn't exist" })
+	if (requested === (settlement.removal_requested_at !== null)) return
 
+	if (requested && caller.personId) await checkBelongs(db, ledgerId, "people", [caller.personId])
 	await db.batch([
-		deleteImage(db, "transfers", ledgerId, id, transfer.image_id),
-		upsert(db, "transfers", { id, ledger_id: ledgerId, ...transfer, created_at: Date.now() }),
+		db
+			.prepare(
+				`UPDATE settlements SET removal_requested_at = ?, removal_requested_by = ?
+				WHERE id = ? AND ledger_id = ?`,
+			)
+			.bind(requested ? Date.now() : null, requested ? caller.personId : null, id, ledgerId),
 		bumpVersion(db, ledgerId),
 	])
-	notify(db, caller, ledgerId, { path: `/transfers/${id}`, tag: id }, (ledger, actor) =>
-		savedTransferText(ledger, actor, before, { ...transfer, id, created_at: 0 }),
+	notify(db, caller, ledgerId, { path: `/settlements/${id}`, tag: id }, (people, actor) =>
+		removalText(people, actor, settlement, requested),
 	)
 }
 
-/** Deleting a record keeps its transfers, which stop being linked to it. */
+/**
+ * Deleting a record keeps its settlements, because that money still moved. Only the person who
+ * paid a settlement can delete it, and everyone else has to ask them with `requestRemoval`.
+ */
 export async function deleteEntry(
 	db: D1Database,
 	caller: Caller,
-	table: "records" | "transfers",
+	table: "records" | "settlements",
 	ledgerId: string,
 	id: string,
 ) {
-	const before = await (table === "records" ? findRecord : findTransfer)(db, ledgerId, id)
+	const before = await (table === "records" ? findRecord : findSettlement)(db, ledgerId, id)
+	if (before && "from_id" in before && before.from_id !== caller.personId) {
+		throw new HTTPException(403, {
+			message: "Only the person who paid can remove a settlement, so ask them to approve it",
+		})
+	}
 
 	await db.batch([
 		deleteImage(db, table, ledgerId, id, null),
@@ -109,6 +192,18 @@ export async function deleteEntry(
 			deletedText(ledger, actor, before),
 		)
 	}
+}
+
+/** Everything about a settlement that decides who owes what. */
+function moneyOf(settlement: SettlementInput) {
+	return JSON.stringify([
+		settlement.from_id,
+		settlement.to_id,
+		settlement.amount,
+		settlement.currency,
+		settlement.rate,
+		settlement.records.map(r => `${r.record_id} ${r.amount}`).sort(),
+	])
 }
 
 export function addToKeyring(
@@ -152,17 +247,21 @@ async function findRecord(db: D1Database, ledgerId: string, id: string) {
 	return record ? ({ ...record, splits: splits!.results } as LedgerRecord) : null
 }
 
-function findTransfer(db: D1Database, ledgerId: string, id: string) {
-	return db
-		.prepare("SELECT * FROM transfers WHERE id = ? AND ledger_id = ?")
-		.bind(id, ledgerId)
-		.first<Transfer>()
+async function findSettlement(db: D1Database, ledgerId: string, id: string) {
+	const [settlements, records] = await db.batch<Record<string, unknown>>([
+		db.prepare("SELECT * FROM settlements WHERE id = ? AND ledger_id = ?").bind(id, ledgerId),
+		db
+			.prepare("SELECT record_id, amount FROM settlement_records WHERE settlement_id = ?")
+			.bind(id),
+	])
+	const settlement = settlements!.results[0]
+	return settlement ? ({ ...settlement, records: records!.results } as Settlement) : null
 }
 
 /** Deletes an entry's current image, unless it's the one being kept. */
 function deleteImage(
 	db: D1Database,
-	table: "records" | "transfers",
+	table: "records" | "settlements",
 	ledgerId: string,
 	id: string,
 	keepId: string | null,
@@ -179,7 +278,7 @@ function deleteImage(
 async function checkNotElsewhere(
 	db: D1Database,
 	ledgerId: string,
-	table: "records" | "transfers",
+	table: "records" | "settlements",
 	id: string,
 ) {
 	const owner = await db

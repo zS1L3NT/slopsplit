@@ -68,7 +68,7 @@ export function PushNotice({ ledgerId, me }: { ledgerId: string; me: string }) {
 				</Button>
 			}
 		>
-			Get told when friends add, change or delete something, or mark a payment as paid.
+			Get told when friends add, change or delete something, or mark a settlement as paid.
 		</Notice>
 	)
 }

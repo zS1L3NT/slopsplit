@@ -1,6 +1,4 @@
-import { useMutation } from "@tanstack/react-query"
-import { Copy, Plus } from "lucide-react"
-import { useState } from "react"
+import { Copy } from "lucide-react"
 import { Link, Navigate, useParams } from "react-router"
 import { toast } from "sonner"
 import { DeleteButton } from "@/components/delete-button"
@@ -8,16 +6,15 @@ import { EntryPage } from "@/components/entry-page"
 import { Group, Section } from "@/components/page"
 import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
-import { deleteEntry, saveTransfer } from "@/lib/api"
-import { byDate, formatDate, toDate, toTime } from "@/lib/dates"
+import { byDate, formatDate } from "@/lib/dates"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
 import {
 	balancesOf,
+	closedState,
 	inLedgerCurrency,
 	outstandingOf,
 	settledAt,
-	shareSettlement,
 	sharesOf,
 } from "~/ledger"
 import { CURRENCIES, formatMoney, toDecimalText } from "~/money"
@@ -38,12 +35,17 @@ export function RecordDetails() {
 	const total = inLedgerCurrency(ledger, record)
 	const shares = Object.entries(sharesOf(ledger, record, total))
 	const outstanding = outstandingOf(ledger, record)
-	const transfers = ledger.transfers.filter(t => t.record_id === record.id).sort(byDate)
+	const settlements = ledger.settlements
+		.flatMap(settlement => {
+			const part = settlement.records.find(r => r.record_id === record.id)
+			return part ? [{ ...settlement, part: part.amount }] : []
+		})
+		.sort(byDate)
 
 	const settled = settledAt(ledger)
 	const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
-	const settlementOf = (id: string) => shareSettlement(record, id, settled, allSettled)
-	const isOpen = (id: string) => outstanding[id]! > 0 && settlementOf(id) === null
+	const closedOf = (id: string) => closedState(record, id, settled, allSettled)
+	const isOpen = (id: string) => outstanding[id]! > 0 && closedOf(id) === null
 
 	// The payer is concerned with everyone's share, and everyone else only with their own
 	const mine = Object.keys(outstanding).filter(id => isPayer || id === me)
@@ -68,7 +70,7 @@ export function RecordDetails() {
 		)
 	} else if (mine.length > 0) {
 		const anyViaBalances = mine.some(
-			id => outstanding[id]! > 0 && settlementOf(id) === "via-balances",
+			id => outstanding[id]! > 0 && closedOf(id) === "via-balances",
 		)
 		const anyLinkedPaid = mine.some(id => outstanding[id]! <= 0)
 		subtitle = (
@@ -99,7 +101,7 @@ export function RecordDetails() {
 					{shares.map(([personId, share]) => {
 						const left = outstanding[personId]
 						const settlement =
-							left !== undefined && left > 0 ? settlementOf(personId) : null
+							left !== undefined && left > 0 ? closedOf(personId) : null
 						const state =
 							left === undefined || (left === share && settlement === null)
 								? ""
@@ -136,7 +138,7 @@ export function RecordDetails() {
 									</div>
 								</div>
 								{left !== undefined && isOpen(personId) && (
-									<MarkPaid
+									<Settle
 										ledger={ledger}
 										record={record}
 										personId={personId}
@@ -149,47 +151,36 @@ export function RecordDetails() {
 				</Group>
 			</Section>
 
-			<Section title="Transfers for this">
-				{transfers.length > 0 && (
+			{settlements.length > 0 && (
+				<Section title="Settlements">
 					<Group>
-						{transfers.map(transfer => (
+						{settlements.map(settlement => (
 							<Link
-								key={transfer.id}
-								to={`/ledgers/${ledger.id}/transfers/${transfer.id}`}
+								key={settlement.id}
+								to={`/ledgers/${ledger.id}/settlements/${settlement.id}`}
 								className="flex min-h-16 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
 							>
-								<PersonAvatar people={ledger.people} id={transfer.from_id} />
+								<PersonAvatar people={ledger.people} id={settlement.from_id} />
 								<div className="min-w-0 flex-1">
 									<div className="font-row break-words text-[0.9375rem] leading-snug">
-										{name(transfer.from_id)} paid{" "}
-										{transfer.to_id === me ? "you" : name(transfer.to_id)}
+										{name(settlement.from_id)} paid{" "}
+										{settlement.to_id === me ? "you" : name(settlement.to_id)}
 									</div>
 									<div className="font-detail truncate text-[0.8125rem] text-muted-foreground">
-										{formatDate(transfer.date)}
-										{transfer.title !== record.title && ` · ${transfer.title}`}
+										{formatDate(settlement.date)}
+										{settlement.records.length > 1 &&
+											` · part of ${formatMoney(settlement.amount, settlement.currency)}`}
 									</div>
 								</div>
 								<div className="font-row tnum shrink-0 text-[0.9375rem]">
-									{formatMoney(transfer.amount, transfer.currency)}
+									{settlement.part < 0 && "−"}
+									{money(Math.abs(settlement.part))}
 								</div>
 							</Link>
 						))}
 					</Group>
-				)}
-				<Button variant="tint" asChild>
-					<Link
-						to={`/ledgers/${ledger.id}/transfers/new?${new URLSearchParams({
-							title: record.title,
-							record: record.id,
-							...(isExpense
-								? { to: record.payer_id, ...(!isPayer && { from: me }) }
-								: { from: record.payer_id, ...(!isPayer && { to: me }) }),
-						})}`}
-					>
-						<Plus /> Add transfer
-					</Link>
-				</Button>
-			</Section>
+				</Section>
+			)}
 
 			<DeleteButton
 				ledgerId={ledger.id}
@@ -197,8 +188,8 @@ export function RecordDetails() {
 				id={record.id}
 				label={isExpense ? "Delete expense" : "Delete income"}
 				description={
-					transfers.length
-						? `This can't be undone. Its transfers (${transfers.length}) are kept and move to the main list.`
+					settlements.length
+						? `This can't be undone. Its settlements (${settlements.length}) are kept, because that money still moved.`
 						: "This can't be undone."
 				}
 			/>
@@ -206,8 +197,8 @@ export function RecordDetails() {
 	)
 }
 
-/** Has its own mutation and stable transfer ID, so retries are idempotent and only this row disables. */
-function MarkPaid({
+/** Copies the amount to pay, and opens a settlement with this record already ticked. */
+function Settle({
 	ledger,
 	record,
 	personId,
@@ -219,40 +210,6 @@ function MarkPaid({
 	left: number
 }) {
 	const isExpense = record.type === "expense"
-	const [transferId, setTransferId] = useState(() => crypto.randomUUID())
-
-	const markPaid = useMutation({
-		mutationFn: async () => {
-			await saveTransfer(ledger.id, transferId, {
-				title: record.title,
-				icon: "💸",
-				amount: left,
-				currency: ledger.currency,
-				rate: 1,
-				date: toDate(new Date()),
-				time: toTime(new Date()),
-				from_id: isExpense ? personId : record.payer_id,
-				to_id: isExpense ? record.payer_id : personId,
-				record_id: record.id,
-				image_id: null,
-			})
-			return { id: transferId, amount: left }
-		},
-		onSuccess: ({ id, amount }) => {
-			setTransferId(crypto.randomUUID())
-			toast.success(`Marked ${formatMoney(amount, ledger.currency)} as paid`, {
-				action: {
-					label: "Undo",
-					onClick: () => {
-						void deleteEntry(ledger.id, "transfers", id).catch((error: Error) =>
-							toast.error(error.message),
-						)
-					},
-				},
-			})
-		},
-		onError: error => toast.error(error.message),
-	})
 
 	return (
 		<div className="flex shrink-0 items-center gap-1">
@@ -272,13 +229,16 @@ function MarkPaid({
 			>
 				<Copy />
 			</Button>
-			<Button
-				variant="tint"
-				size="sm"
-				disabled={markPaid.isPending}
-				onClick={() => markPaid.mutate()}
-			>
-				Mark paid
+			<Button variant="tint" size="sm" asChild>
+				<Link
+					to={`/ledgers/${ledger.id}/settlements/new?${new URLSearchParams({
+						from: isExpense ? personId : record.payer_id,
+						to: isExpense ? record.payer_id : personId,
+						record: record.id,
+					})}`}
+				>
+					Settle
+				</Link>
 			</Button>
 		</div>
 	)

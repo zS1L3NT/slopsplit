@@ -5,7 +5,7 @@ import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
-import { balancesOf, inLedgerCurrency, settle, sharesOf } from "~/ledger"
+import { balancesOf, inLedgerCurrency, openPairs, settle, sharesOf } from "~/ledger"
 import { CURRENCIES, formatMoney, toDecimalText } from "~/money"
 
 export function Balances() {
@@ -13,10 +13,11 @@ export function Balances() {
 	const balances = balancesOf(ledger)
 	const myBalance = balances[me] ?? 0
 	const money = (amount: number) => formatMoney(amount, ledger.currency)
-	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
 
 	const isMine = (p: { from_id: string; to_id: string }) => p.from_id === me || p.to_id === me
-	const payments = settle(balances).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
+	const settlements = settle(balances).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
+
+	const pairs = openPairs(ledger).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
 
 	const spent = ledger.records.reduce(
 		(acc, record) => {
@@ -46,6 +47,20 @@ export function Balances() {
 				</div>
 				<HeroMoney amount={myBalance} currency={ledger.currency} size="md" />
 			</div>
+
+			{pairs.length > 0 && (
+				<Section title="Settle up">
+					<Group>
+						{pairs.map(pair => (
+							<SettleRow
+								key={`${pair.from_id}-${pair.to_id}`}
+								pair={pair}
+								detail={` · ${pair.count} ${pair.count === 1 ? "record" : "records"}`}
+							/>
+						))}
+					</Group>
+				</Section>
+			)}
 
 			<Section title="Everyone">
 				<Group>
@@ -105,56 +120,69 @@ export function Balances() {
 			</Section>
 
 			<Section title="Settle everything">
-				{payments.length ? (
-					<>
-						<p className="font-detail px-0.5 text-sm text-muted-foreground">
-							Suggested payments to clear everyone. You may pay someone you don't owe
-							directly.
-						</p>
-						<Group>
-							{payments.map(payment => (
-								<div
-									key={`${payment.from_id}-${payment.to_id}`}
-									className="flex min-h-16 items-center gap-3 px-4 py-3"
-								>
-									<PersonAvatar people={ledger.people} id={payment.from_id} />
-									<div className="min-w-0 flex-1">
-										<div className="font-row break-words text-[0.9375rem] leading-snug">
-											{payment.from_id === me
-												? `You pay ${name(payment.to_id)}`
-												: `${name(payment.from_id)} pays ${payment.to_id === me ? "you" : name(payment.to_id)}`}
-										</div>
-										<div className="font-detail tnum text-[0.8125rem] text-muted-foreground">
-											{money(payment.amount)}
-										</div>
-									</div>
-									<Button variant="tint" size="sm" asChild>
-										<Link
-											to={`/ledgers/${ledger.id}/transfers/new?${new URLSearchParams(
-												{
-													title: "Settle up",
-													from: payment.from_id,
-													to: payment.to_id,
-													amount: toDecimalText(
-														payment.amount,
-														CURRENCIES[ledger.currency],
-													),
-												},
-											)}`}
-										>
-											Settle
-										</Link>
-									</Button>
-								</div>
-							))}
-						</Group>
-					</>
-				) : (
-					<p className="font-detail px-0.5 text-sm text-muted-foreground">
-						Everyone is settled up.
-					</p>
+				<p className="font-detail px-0.5 text-sm text-muted-foreground">
+					{settlements.length
+						? "The fewest settlements that clear everyone. They aren't tied to records, and you may pay someone you don't owe directly."
+						: "Everyone is settled up."}
+				</p>
+				{settlements.length > 0 && (
+					<Group>
+						{settlements.map(settlement => (
+							<SettleRow
+								key={`${settlement.from_id}-${settlement.to_id}`}
+								pair={settlement}
+								params={{
+									amount: toDecimalText(
+										settlement.amount,
+										CURRENCIES[ledger.currency],
+									),
+								}}
+							/>
+						))}
+					</Group>
 				)}
 			</Section>
 		</Page>
+	)
+}
+
+function SettleRow({
+	pair,
+	detail,
+	params,
+}: {
+	pair: { from_id: string; to_id: string; amount: number }
+	detail?: string
+	params?: Record<string, string>
+}) {
+	const { ledger, me } = useLedger()
+	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
+
+	return (
+		<div className="flex min-h-16 items-center gap-3 px-4 py-3">
+			<PersonAvatar people={ledger.people} id={pair.from_id} />
+			<div className="min-w-0 flex-1">
+				<div className="font-row break-words text-[0.9375rem] leading-snug">
+					{pair.from_id === me
+						? `You pay ${name(pair.to_id)}`
+						: `${name(pair.from_id)} pays ${pair.to_id === me ? "you" : name(pair.to_id)}`}
+				</div>
+				<div className="font-detail tnum text-[0.8125rem] text-muted-foreground">
+					{formatMoney(pair.amount, ledger.currency)}
+					{detail}
+				</div>
+			</div>
+			<Button variant="tint" size="sm" asChild>
+				<Link
+					to={`/ledgers/${ledger.id}/settlements/new?${new URLSearchParams({
+						from: pair.from_id,
+						to: pair.to_id,
+						...params,
+					})}`}
+				>
+					Settle
+				</Link>
+			</Button>
+		</div>
 	)
 }
