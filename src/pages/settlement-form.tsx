@@ -1,21 +1,22 @@
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { useState } from "react"
 import { Navigate, useParams, useSearchParams } from "react-router"
 import { toast } from "sonner"
 import { EntryFields, useEntry } from "@/components/entry-fields"
-import { Group, Page } from "@/components/page"
+import { Group, LoadError, Loading, Page } from "@/components/page"
 import { PersonSelect } from "@/components/people"
 import { SubmitButton } from "@/components/submit-button"
+import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
-import { saveSettlement } from "@/lib/api"
+import { latestLedger, saveSettlement } from "@/lib/api"
 import { byDate, formatDate } from "@/lib/dates"
 import { useGoBack } from "@/lib/use-go-back"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
-import { openBetween, openPairs } from "~/ledger"
-import { CURRENCIES, formatMoney, parseDecimal, toDecimalText } from "~/money"
-import { type Settlement, settlementInput } from "~/schemas"
+import { basisOf, MAX_DISPUTED, mostOwed, openBetween, openPairs, settleAll } from "~/ledger"
+import { CURRENCIES, convert, formatMoney, parseDecimal, toDecimalText } from "~/money"
+import { type Ledger, type Settlement, settlementInput } from "~/schemas"
 
 export function SettlementForm() {
 	const { ledger } = useLedger()
@@ -27,8 +28,27 @@ export function SettlementForm() {
 	return <EditSettlement settlement={settlement} />
 }
 
-/** Starts with everything open between two people ticked, so settling up is one save. */
+/** Loads what is owed right now first, because an amount that was settled since must never show. */
 function NewSettlement() {
+	const { ledger } = useLedger()
+	const [round, setRound] = useState(0)
+	const { data, error, isFetching } = useQuery({
+		queryKey: ["settling", ledger.id, round],
+		queryFn: () => latestLedger(ledger.id),
+		networkMode: "always",
+		retry: false,
+		gcTime: 0,
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
+	})
+
+	if (error) return <LoadError error={error} />
+	if (!data || isFetching) return <Loading />
+	return <NewSettlementForm key={round} opened={data} onRestart={() => setRound(round + 1)} />
+}
+
+/** Starts with everything open between two people ticked, so settling up is one save. */
+function NewSettlementForm({ opened, onRestart }: { opened: Ledger; onRestart: () => void }) {
 	const { ledger, me } = useLedger()
 	// Balances and record pages fill these in
 	const [params] = useSearchParams()
@@ -37,25 +57,36 @@ function NewSettlement() {
 	const decimals = CURRENCIES[ledger.currency]
 
 	const [id] = useState(() => crypto.randomUUID())
-	const [[fromId, toId], setPair] = useState<[string, string]>(() => {
+	const [start] = useState(() => {
 		const from = params.get("from")
 		const to = params.get("to")
-		if (from || to) return [from ?? "", to ?? ""]
+		if (from || to) {
+			// Worked out here, because an amount in an old link could be settled by now
+			const rows = { all: settleAll(opened), loose: openPairs(opened).filter(p => !p.count) }
+			const row = rows[params.get("for") as keyof typeof rows]?.find(
+				p => p.from_id === from && p.to_id === to,
+			)
+			const amount = row ? toDecimalText(row.amount, decimals) : ""
+			return { from: from ?? "", to: to ?? "", amount: params.has("for") ? amount : null }
+		}
 
 		// Whatever is biggest between this person and someone else
-		const mine = openPairs(ledger)
+		const mine = openPairs(opened)
 			.filter(p => p.from_id === me || p.to_id === me)
 			.sort((a, b) => b.amount - a.amount)[0]
-		return mine ? [mine.from_id, mine.to_id] : [me, ""]
+		if (!mine) return { from: me, to: "", amount: null }
+		const amount = mine.count ? null : toDecimalText(mine.amount, decimals)
+		return { from: mine.from_id, to: mine.to_id, amount }
 	})
+	const [[fromId, toId], setPair] = useState<[string, string]>([start.from, start.to])
 
 	// Kept as it was when the pair was picked, so the total can't move after someone has paid it.
 	// The server refuses the settlement if less is left by the time it's saved.
 	const openFor = (from: string, to: string) =>
-		openBetween(ledger, from, to).sort((a, b) => byDate(b.record, a.record))
+		openBetween(opened, from, to).sort((a, b) => byDate(b.record, a.record))
 	const [open, setOpen] = useState(() => openFor(fromId, toId))
 	const [picked, setPicked] = useState(() => {
-		if (params.has("amount")) return new Set<string>()
+		if (start.amount !== null) return new Set<string>()
 		const only = params.get("record")
 		return new Set(only ? [only] : open.map(o => o.record.id))
 	})
@@ -65,6 +96,8 @@ function NewSettlement() {
 		const next = openFor(from, to)
 		setPair([from, to])
 		setOpen(next)
+		// It was for someone else
+		entry.update({ amount: "" })
 		setPicked(new Set(next.map(o => o.record.id)))
 		setTyped({})
 	}
@@ -87,21 +120,34 @@ function NewSettlement() {
 			title: params.get("title") ?? "",
 			fallbackTitle: "Settlement",
 			icon: "💸",
-			amount: params.get("amount") ?? "",
+			amount: start.amount ?? "",
 		},
 		parts.length ? { amount: Math.max(total, 0), currency: ledger.currency } : undefined,
 	)
 
 	const name = (personId: string) =>
 		personId === me ? "You" : (ledger.people.find(p => p.id === personId)?.name ?? "")
-	let status = "Not for any record, so it only counts towards balances"
+	let status = "Not for a record, so it goes to whatever is oldest first"
+	let isTooMuch = false
 	if (!isValid) status = "Check the amounts, one is more than what's left"
 	else if (total < 0) {
 		status = `${name(toId)} ${toId === me ? "owe" : "owes"} ${money(-total)} here, so swap From and To`
 	} else if (parts.length && !total) status = "These cancel out, so there's nothing to settle"
 	else if (parts.length) {
 		status = `Settles ${parts.length} ${parts.length === 1 ? "record" : "records"}`
+	} else if (entry.amount && entry.rate && fromId && toId) {
+		const given = convert(entry.amount, entry.draft.currency, ledger.currency, entry.rate)
+		const extra = given - mostOwed(opened, fromId, toId)
+		if (extra > 0) {
+			isTooMuch = true
+			status = `That's ${money(extra)} more than ${name(fromId)} ${fromId === me ? "owe" : "owes"}, so ${name(toId)} will owe it back`
+		}
 	}
+
+	const disputed = ledger.settlements.filter(s => s.receipt === "disputed")
+	const isDisputed =
+		disputed.length > MAX_DISPUTED ||
+		disputed.some(s => [fromId, toId].includes(s.from_id) && [fromId, toId].includes(s.to_id))
 	const isWrong = !isValid || (parts.length > 0 && total <= 0)
 
 	const save = useMutation({
@@ -109,7 +155,7 @@ function NewSettlement() {
 			if (!fromId) throw new Error("Pick who paid")
 			if (!toId) throw new Error("Pick who received it")
 			if (isWrong) throw new Error(status)
-			const base = entry.validate()
+			const base = entry.validate(await entry.loadRate())
 
 			const { data, error } = settlementInput.safeParse({
 				...base,
@@ -119,11 +165,17 @@ function NewSettlement() {
 			})
 			if (error) throw new Error(error.issues[0]!.message)
 			await entry.submit()
-			await saveSettlement(ledger.id, id, data)
+			await saveSettlement(ledger.id, id, data, basisOf(opened, fromId, toId))
 		},
 		onSuccess: goBack,
 		onError: error => toast.error(error.message),
 	})
+
+	// Someone else settled it, or changed a record, while this was open
+	const isBehind =
+		basisOf(ledger, fromId, toId) !== basisOf(opened, fromId, toId) &&
+		!save.isPending &&
+		!save.isSuccess
 
 	return (
 		<Page title="New settlement" back={`/ledgers/${ledger.id}`}>
@@ -184,12 +236,14 @@ function NewSettlement() {
 							aria-live="polite"
 							className={cn(
 								"font-detail tnum px-0.5 text-sm",
-								isWrong ? "text-destructive" : "text-muted-foreground",
+								isWrong || isTooMuch ? "text-destructive" : "text-muted-foreground",
 							)}
 						>
-							{open.length || !fromId || !toId
+							{open.length || isTooMuch || !fromId || !toId
 								? status
-								: "Nothing is open between these two, so this only counts towards balances"}
+								: isDisputed
+									? "Something didn't arrive, so check that in Balances first"
+									: "No records are open between these two"}
 						</p>
 
 						{open.length > 0 && (
@@ -254,7 +308,18 @@ function NewSettlement() {
 				</EntryFields>
 
 				<div className="flex-1" />
-				<SubmitButton pending={save.isPending}>Save</SubmitButton>
+				{isBehind ? (
+					<div role="alert" className="flex flex-col gap-2">
+						<p className="font-detail px-0.5 text-center text-sm text-destructive">
+							What these two owe just changed, so this may be settled already.
+						</p>
+						<Button type="button" size="lg" className="w-full" onClick={onRestart}>
+							Check what's left
+						</Button>
+					</div>
+				) : (
+					<SubmitButton pending={save.isPending}>Save</SubmitButton>
+				)}
 			</form>
 		</Page>
 	)

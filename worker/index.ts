@@ -21,6 +21,7 @@ import {
 	saveRecord,
 	saveSettlement,
 	upsert,
+	write,
 } from "./ledgers"
 import { handleMcp } from "./mcp"
 import { type Caller, notify, pushKeys } from "./notifications"
@@ -184,20 +185,6 @@ app.put(LEDGER, async c => {
 	const { ledgerId } = c.req.param()
 	const { password, people, ...ledger } = ledgerInput.parse(await c.req.json())
 
-	if (ledger.currency !== c.get("ledger").currency) {
-		const inUse = await c.env.DB.prepare(
-			`SELECT 1 FROM records WHERE ledger_id = ?1
-			UNION ALL SELECT 1 FROM settlements WHERE ledger_id = ?1 LIMIT 1`,
-		)
-			.bind(ledgerId)
-			.first()
-		if (inUse) {
-			throw new HTTPException(409, {
-				message: "The currency is locked once a ledger has entries",
-			})
-		}
-	}
-
 	const kept = JSON.stringify(people.map(p => p.id))
 	const { results: removed } = await c.env.DB.prepare(
 		`SELECT name FROM people WHERE ledger_id = ?
@@ -207,28 +194,41 @@ app.put(LEDGER, async c => {
 		.all<{ name: string }>()
 
 	const accessKey = password ? newAccessKey() : null
-	await c.env.DB.batch([
-		c.env.DB.prepare(
-			`UPDATE ledgers SET title = ?, icon = ?, currency = ?,
+	const passwordHash = password ? await hashPassword(password) : null
+	await write(c.env.DB, ledgerId, async () => {
+		const current = await c.env.DB.prepare("SELECT currency FROM ledgers WHERE id = ?")
+			.bind(ledgerId)
+			.first<string>("currency")
+		if (ledger.currency !== current) {
+			const inUse = await c.env.DB.prepare(
+				`SELECT 1 FROM records WHERE ledger_id = ?1
+			UNION ALL SELECT 1 FROM settlements WHERE ledger_id = ?1 LIMIT 1`,
+			)
+				.bind(ledgerId)
+				.first()
+			if (inUse) {
+				throw new HTTPException(409, {
+					message: "The currency is locked once a ledger has entries",
+				})
+			}
+		}
+
+		return [
+			c.env.DB.prepare(
+				`UPDATE ledgers SET title = ?, icon = ?, currency = ?,
 				password_hash = coalesce(?, password_hash),
-				access_key = coalesce(?, access_key), version = version + 1
+				access_key = coalesce(?, access_key)
 			WHERE id = ?`,
-		).bind(
-			ledger.title,
-			ledger.icon,
-			ledger.currency,
-			password ? await hashPassword(password) : null,
-			accessKey,
-			ledgerId,
-		),
-		c.env.DB.prepare(
-			`DELETE FROM people WHERE ledger_id = ?
+			).bind(ledger.title, ledger.icon, ledger.currency, passwordHash, accessKey, ledgerId),
+			c.env.DB.prepare(
+				`DELETE FROM people WHERE ledger_id = ?
 			AND id NOT IN (SELECT value FROM json_each(?))`,
-		).bind(ledgerId, kept),
-		...people.map((person, position) =>
-			upsert(c.env.DB, "people", { ...person, ledger_id: ledgerId, position }),
-		),
-	])
+			).bind(ledgerId, kept),
+			...people.map((person, position) =>
+				upsert(c.env.DB, "people", { ...person, ledger_id: ledgerId, position }),
+			),
+		]
+	})
 	if (accessKey) setAccessCookie(c, ledgerId, accessKey)
 	if (removed.length) {
 		notify(
@@ -245,14 +245,20 @@ app.put(LEDGER, async c => {
 app.put(`${LEDGER}/records/:id{[0-9a-f-]{36}}`, async c => {
 	const { ledgerId, id } = c.req.param()
 	const body = await c.req.json()
-	const { expected = null } = z.object({ expected: recordInput.nullish() }).parse(body)
-	await saveRecord(c.env.DB, callerOf(c), ledgerId, id, recordInput.parse(body), expected)
+	const { expected = null, ledger_currency } = z
+		.object({ expected: recordInput.nullish(), ledger_currency: z.string().optional() })
+		.parse(body)
+	const input = recordInput.parse(body)
+	await saveRecord(c.env.DB, callerOf(c), ledgerId, id, input, expected, ledger_currency)
 	return c.body(null, 204)
 })
 
 app.put(`${LEDGER}/settlements/:id{[0-9a-f-]{36}}`, async c => {
-	const input = settlementInput.parse(await c.req.json())
-	await saveSettlement(c.env.DB, callerOf(c), c.get("ledger"), c.req.param("id"), input)
+	const { ledgerId, id } = c.req.param()
+	const body = await c.req.json()
+	const input = settlementInput.parse(body)
+	const { basis } = z.object({ basis: z.string().optional() }).parse(body)
+	await saveSettlement(c.env.DB, callerOf(c), ledgerId, id, input, basis)
 	return c.body(null, 204)
 })
 

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { App } from "@/app"
 import { ledgerQuery, queryClient } from "@/lib/api"
 import { d1, openDatabase } from "@/lib/test-database"
+import { basisOf } from "~/ledger"
 import type { Ledger, LedgerRecord, RecordInput } from "~/schemas"
 
 // The real form, API client, Worker and SQL, with only the network, notifications and D1 itself replaced
@@ -317,7 +318,11 @@ describe("opening the form", () => {
 	test("straight from another record's form shows the right record", async () => {
 		const taxi = crypto.randomUUID()
 		await store(dinner)
-		await api("PUT", `/ledgers/${LEDGER}/records/${taxi}`, { ...dinner, title: "Taxi" })
+		await api("PUT", `/ledgers/${LEDGER}/records/${taxi}`, {
+			...dinner,
+			title: "Taxi",
+			ledger_currency: "KRW",
+		})
 
 		await openForm(undefined, [`/ledgers/${LEDGER}/records/${taxi}/edit`])
 		expect(titleShown()).toBe("Dinner")
@@ -456,7 +461,11 @@ async function stored() {
 }
 
 const put = (input: RecordInput, expected: RecordInput | null | undefined) =>
-	api("PUT", `/ledgers/${LEDGER}/records/${RECORD}`, { ...input, expected })
+	api("PUT", `/ledgers/${LEDGER}/records/${RECORD}`, {
+		...input,
+		expected,
+		ledger_currency: "KRW",
+	})
 
 async function store(input: RecordInput) {
 	expect((await put(input, (await stored()) ?? null)).ok).toBe(true)
@@ -475,6 +484,7 @@ async function settleShare(name: string, amount: number) {
 		to_id: idOf("Ann"),
 		records: [{ record_id: RECORD, amount }],
 		image_id: null,
+		basis: basisOf(await readLedger(), idOf(name), idOf("Ann")),
 	})
 	expect(reply.ok).toBe(true)
 }

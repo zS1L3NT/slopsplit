@@ -1,17 +1,18 @@
 import { describe, expect, test } from "vitest"
 import {
+	amountProblem,
 	balancesOf,
-	closedState,
+	basisOf,
+	debtsOf,
 	openBetween,
 	openPairs,
 	outstandingOf,
 	resolveSplits,
 	settle,
-	settledAt,
+	settleAll,
 	settledText,
 	settlementProblem,
 	sharesOf,
-	withDisputed,
 } from "./ledger"
 import { allocate, convert, formatMoney, parseDecimal, parseRate, toDecimalText } from "./money"
 import type { Ledger, LedgerRecord, Settlement } from "./schemas"
@@ -67,6 +68,15 @@ const ledger = (records: LedgerRecord[], settlements: Settlement[] = []): Ledger
 })
 
 const sum = (values: number[]) => values.reduce((acc, v) => acc + v, 0)
+
+function netOf(owed: { from_id: string; to_id: string; amount: number }[]) {
+	const net: Record<string, number> = {}
+	for (const { from_id, to_id, amount } of owed) {
+		net[from_id] = (net[from_id] ?? 0) - amount
+		net[to_id] = (net[to_id] ?? 0) + amount
+	}
+	return net
+}
 
 describe("money", () => {
 	test("allocate always adds back up to the total", () => {
@@ -165,213 +175,306 @@ describe("balances", () => {
 	})
 })
 
-describe("outstanding", () => {
-	test("only settlements linked to the record count", () => {
+const half = (id: string, payer_id: string, amount: number, created_at: number) =>
+	record({
+		id,
+		payer_id,
+		amount,
+		splits: ["a", "b"].map(person_id => ({ person_id, value: 1 })),
+		created_at,
+	})
+const only = (id: string, payer_id: string, person_id: string, amount: number, created_at = 0) =>
+	record({ id, payer_id, amount, splits: [{ person_id, value: 1 }], created_at })
+const leftOn = (l: Ledger, id: string) => outstandingOf(l, l.records.find(r => r.id === id)!)
+
+describe("what is left on a record", () => {
+	test("goes down with settlements for it, and with any other money between the two", () => {
 		const settlements = [
 			settlement({ amount: 100, records: [{ record_id: "r1", amount: 100 }] }),
-			settlement({ id: "t2", from_id: "c" }),
+			settlement({ id: "t2", from_id: "c", amount: 300 }),
 		]
-		expect(outstandingOf(ledger([record({})], settlements), record({}))).toEqual({
-			b: 233,
-			c: 333,
-		})
+		expect(leftOn(ledger([record({})], settlements), "r1")).toEqual({ b: 233, c: 33 })
 	})
 
 	test("income is paid out by the receiver", () => {
-		const income = record({ type: "income" })
 		const paid = settlement({
 			from_id: "a",
 			to_id: "b",
 			records: [{ record_id: "r1", amount: 333 }],
 		})
-		expect(outstandingOf(ledger([income], [paid]), income)).toEqual({ b: 0, c: 333 })
+		const l = ledger([record({ type: "income" })], [paid])
+		expect(leftOn(l, "r1")).toEqual({ b: 0, c: 333 })
 	})
 
-	test("paying too much leaves negative outstanding", () => {
+	test("is negative when it was too much", () => {
 		const paid = settlement({ amount: 400, records: [{ record_id: "r1", amount: 400 }] })
-		expect(outstandingOf(ledger([record({})], [paid]), record({}))).toEqual({
-			b: -67,
-			c: 333,
-		})
+		expect(leftOn(ledger([record({})], [paid]), "r1")).toEqual({ b: -67, c: 333 })
 	})
 })
 
-describe("settledAt", () => {
-	test("marks one person settled net while another still owes", () => {
-		const r1 = record({ created_at: 100 })
-		const t1 = settlement({ from_id: "b", to_id: "a", amount: 333, created_at: 200 })
-		const l = ledger([r1], [t1])
-		const settled = settledAt(l)
-
-		expect(settled).toEqual({ b: 200 })
-		expect(closedState(r1, "b", settled, false)).toBe("settled")
-		expect(closedState(r1, "c", settled, false)).toBeNull()
-	})
-
-	test("keeps old expenses closed after a new expense is added", () => {
+describe("money that isn't for a record", () => {
+	test("settles the oldest first, whatever date they have", () => {
 		const r1 = record({ id: "r1", created_at: 100 })
-		const t1 = settlement({ id: "t1", from_id: "b", to_id: "a", amount: 333, created_at: 200 })
-		const t2 = settlement({ id: "t2", from_id: "c", to_id: "a", amount: 333, created_at: 210 })
-		const r2 = record({ id: "r2", created_at: 300, amount: 300 })
-		const l = ledger([r1, r2], [t1, t2])
-		const settled = settledAt(l)
-
-		expect(closedState(r1, "b", settled, false)).toBe("settled")
-		expect(closedState(r1, "c", settled, false)).toBe("settled")
-		expect(closedState(r2, "b", settled, false)).toBeNull()
-		expect(closedState(r2, "c", settled, false)).toBeNull()
+		const backdated = record({ id: "r2", date: "2026-12-20", created_at: 150 })
+		const l = ledger([r1, backdated], [settlement({ amount: 400, created_at: 200 })])
+		expect(leftOn(l, "r1")).toEqual({ b: 0, c: 333 })
+		expect(leftOn(l, "r2")).toEqual({ b: 266, c: 333 })
 	})
 
-	test("backdated expense added after settlement stays open", () => {
-		const r1 = record({ id: "r1", date: "2026-12-24", created_at: 100 })
-		const t1 = settlement({ id: "t1", from_id: "b", to_id: "a", amount: 333, created_at: 200 })
-		const backdated = record({ id: "r2", date: "2026-12-20", created_at: 300 })
-		const l = ledger([r1, backdated], [t1])
-		const settled = settledAt(l)
-
-		expect(closedState(r1, "b", settled, false)).toBe("settled")
-		expect(closedState(backdated, "b", settled, false)).toBeNull()
-	})
-
-	test("partial net settlement leaves shares open", () => {
-		const r1 = record({ created_at: 100 })
-		const partial = settlement({ from_id: "b", to_id: "a", amount: 100, created_at: 200 })
-		const l = ledger([r1], [partial])
-		const settled = settledAt(l)
-
-		expect(settled).toEqual({})
-		expect(closedState(r1, "b", settled, false)).toBeNull()
-	})
-
-	test("opposite debts cleared by one net settlement close both sides", () => {
-		const r1 = record({
-			id: "r1",
-			payer_id: "a",
-			amount: 200,
-			splits: [
-				{ person_id: "a", value: 1 },
-				{ person_id: "b", value: 1 },
+	test("leaves later expenses open", () => {
+		const l = ledger(
+			[record({ created_at: 100 }), record({ id: "r2", amount: 300, created_at: 300 })],
+			[
+				settlement({ created_at: 200 }),
+				settlement({ id: "t2", from_id: "c", created_at: 210 }),
 			],
-			created_at: 100,
-		})
-		const r2 = record({
-			id: "r2",
-			payer_id: "b",
-			amount: 100,
-			splits: [
-				{ person_id: "a", value: 1 },
-				{ person_id: "b", value: 1 },
-			],
-			created_at: 150,
-		})
-		const net = settlement({ from_id: "b", to_id: "a", amount: 50, created_at: 200 })
-		const l = ledger([r1, r2], [net])
-		const settled = settledAt(l)
-
-		expect(settled).toEqual({ a: 200, b: 200, c: 200 })
-		expect(closedState(r1, "b", settled, false)).toBe("settled")
-		expect(closedState(r2, "a", settled, false)).toBe("settled")
+		)
+		expect(leftOn(l, "r1")).toEqual({ b: 0, c: 0 })
+		expect(leftOn(l, "r2")).toEqual({ b: 100, c: 100 })
 	})
 
-	test("multi-hop settlement closing the whole ledger closes bystander shares too", () => {
-		const four = ["a", "b", "c", "d"].map(id => ({ id, name: id.toUpperCase() }))
-		const r1 = record({
-			id: "r1",
-			payer_id: "a",
-			amount: 1000,
-			splits: [{ person_id: "b", value: 1 }],
-			created_at: 100,
-		})
-		const r2 = record({
-			id: "r2",
-			payer_id: "b",
-			amount: 1000,
-			splits: [{ person_id: "c", value: 1 }],
-			created_at: 110,
-		})
-		const r3 = record({
-			id: "r3",
-			payer_id: "c",
-			amount: 1000,
-			splits: [{ person_id: "d", value: 1 }],
-			created_at: 120,
-		})
-		const t1 = settlement({ from_id: "d", to_id: "a", amount: 1000, created_at: 200 })
-		const r4 = record({
-			id: "r4",
-			payer_id: "a",
-			amount: 500,
-			splits: [{ person_id: "d", value: 1 }],
-			created_at: 300,
-		})
-		const l: Ledger = { ...ledger([r1, r2, r3, r4], [t1]), people: four }
-		const settled = settledAt(l)
-
-		expect(closedState(r2, "c", settled, false)).toBe("settled")
-		expect(closedState(r4, "d", settled, false)).toBeNull()
+	test("given early goes to the next expense", () => {
+		const l = ledger([record({ created_at: 200 })], [settlement({ created_at: 100 })])
+		expect(leftOn(l, "r1")).toEqual({ b: 0, c: 333 })
 	})
 
-	test("equal expenses that cancel out stay closed after a later expense", () => {
-		const r1 = record({
-			id: "r1",
-			payer_id: "a",
-			amount: 1000,
-			splits: [
-				{ person_id: "a", value: 1 },
-				{ person_id: "b", value: 1 },
-			],
-			created_at: 100,
-		})
-		const r2 = record({
-			id: "r2",
-			payer_id: "b",
-			amount: 1000,
-			splits: [
-				{ person_id: "a", value: 1 },
-				{ person_id: "b", value: 1 },
-			],
-			created_at: 150,
-		})
-		const r3 = record({
-			id: "r3",
-			payer_id: "a",
-			amount: 400,
-			splits: [
-				{ person_id: "a", value: 1 },
-				{ person_id: "b", value: 1 },
-			],
-			created_at: 200,
-		})
-		const settled = settledAt(ledger([r1, r2, r3]))
-
-		expect(closedState(r1, "b", settled, false)).toBe("settled")
-		expect(closedState(r2, "a", settled, false)).toBe("settled")
-		expect(closedState(r3, "b", settled, false)).toBeNull()
+	test("clears debts in both directions", () => {
+		const l = ledger(
+			[half("r1", "a", 200, 100), half("r2", "b", 100, 150)],
+			[settlement({ amount: 50, created_at: 200 })],
+		)
+		expect(debtsOf(l)).toEqual([])
 	})
 
-	test("when only the payer hits zero, debtor share is owed via balances", () => {
-		const four = ["a", "b", "c", "d"].map(id => ({ id, name: id.toUpperCase() }))
-		const r1 = record({
-			id: "r1",
-			payer_id: "a",
-			amount: 50,
-			splits: [{ person_id: "c", value: 1 }],
-			created_at: 100,
-		})
-		const r2 = record({
-			id: "r2",
-			payer_id: "d",
-			amount: 150,
-			splits: [{ person_id: "a", value: 1 }],
-			created_at: 110,
-		})
-		const t1 = settlement({ from_id: "a", to_id: "d", amount: 100, created_at: 200 })
-		const l: Ledger = { ...ledger([r1, r2], [t1]), people: four }
-		const settled = settledAt(l)
-
-		expect(settled).toEqual({ a: 200 })
-		expect(closedState(r1, "c", settled, false)).toBe("via-balances")
+	test("clears the people in between, and leaves later expenses open", () => {
+		const l: Ledger = {
+			...ledger(
+				[
+					only("r1", "a", "b", 1000, 100),
+					only("r2", "b", "c", 1000, 110),
+					only("r3", "c", "d", 1000, 120),
+					only("r4", "a", "d", 500, 300),
+				],
+				[settlement({ from_id: "d", amount: 1000, created_at: 200 })],
+			),
+			people: ["a", "b", "c", "d"].map(id => ({ id, name: id.toUpperCase() })),
+		}
+		expect(openPairs(l)).toEqual([{ from_id: "d", to_id: "a", amount: 500, count: 1 }])
 	})
+
+	test("leaves the rest owed to whoever it was passed on to", () => {
+		// C owes A 50 and A owes D 150, so once A gives D 100, C owes that 50 to D
+		const l: Ledger = {
+			...ledger(
+				[only("r1", "a", "c", 50, 100), only("r2", "d", "a", 150, 110)],
+				[settlement({ from_id: "a", to_id: "d", amount: 100, created_at: 200 })],
+			),
+			people: ["a", "b", "c", "d"].map(id => ({ id, name: id.toUpperCase() })),
+		}
+		expect(balancesOf(l)).toEqual({ a: 0, b: 0, c: -50, d: 50 })
+		expect(netOf(openPairs(l))).toEqual({ c: -50, a: 0, d: 50 })
+	})
+})
+
+describe("expenses that cancel out", () => {
+	test("stay closed after a later one", () => {
+		const l = ledger([
+			half("r1", "a", 1000, 100),
+			half("r2", "b", 1000, 150),
+			half("r3", "a", 400, 200),
+		])
+		expect(leftOn(l, "r1")).toEqual({ b: 0 })
+		expect(leftOn(l, "r2")).toEqual({ a: 0 })
+		expect(openPairs(l)).toEqual([{ from_id: "b", to_id: "a", amount: 200, count: 1 }])
+	})
+
+	test("in a circle are closed even while two others owe each other", () => {
+		const l: Ledger = {
+			...ledger([
+				only("r1", "a", "b", 100),
+				only("r2", "b", "c", 100),
+				only("r3", "c", "a", 100),
+				only("r4", "d", "e", 20),
+			]),
+			people: ["a", "b", "c", "d", "e"].map(id => ({ id, name: id.toUpperCase() })),
+		}
+		expect(openPairs(l)).toEqual([{ from_id: "e", to_id: "d", amount: 20, count: 1 }])
+	})
+
+	test("are closed even while someone else still owes", () => {
+		const l = ledger([
+			only("r1", "c", "a", 500),
+			only("r2", "a", "b", 1000),
+			only("r3", "b", "a", 1000),
+		])
+		expect(openPairs(l)).toEqual([{ from_id: "a", to_id: "c", amount: 500, count: 1 }])
+		expect(leftOn(l, "r2")).toEqual({ b: 0 })
+	})
+})
+
+// Each of these once made Settle up ask for money that wasn't owed, or hid money that was
+describe("settle up never asks for more than what is owed", () => {
+	const linked = (data: Partial<Settlement>, records: Record<string, number>) =>
+		settlement({
+			amount: sum(Object.values(records)),
+			records: Object.entries(records).map(([record_id, amount]) => ({ record_id, amount })),
+			created_at: 500,
+			...data,
+		})
+
+	test("after part of it was given in cash", () => {
+		const l = ledger([only("r1", "a", "b", 10000)], [settlement({ amount: 9000 })])
+		expect(openPairs(l)).toEqual([{ from_id: "b", to_id: "a", amount: 1000, count: 1 }])
+		expect(settlementProblem(l, linked({}, { r1: 10000 }))).toMatch("Less is left")
+	})
+
+	test("after a typo is fixed on a record that was settled", () => {
+		const records = [1, 2, 3].map(i => only(`r${i}`, "a", "b", 10000, i))
+		const paid = settlement({ amount: 30000, created_at: 10 })
+		expect(openPairs(ledger(records, [paid]))).toEqual([])
+
+		const more = [{ ...records[0]!, amount: 10100 }, ...records.slice(1)]
+		expect(openPairs(ledger(more, [paid]))).toEqual([
+			{ from_id: "b", to_id: "a", amount: 100, count: 1 },
+		])
+		const less = [{ ...records[0]!, amount: 9900 }, ...records.slice(1)]
+		expect(openPairs(ledger(less, [paid]))).toEqual([
+			{ from_id: "a", to_id: "b", amount: 100, count: 0 },
+		])
+	})
+
+	test("after cash and a settlement for a record", () => {
+		const l = ledger(
+			[
+				only("r0", "c", "a", 500),
+				only("r1", "a", "b", 10000, 1),
+				only("r2", "a", "b", 10000, 2),
+			],
+			[settlement({ amount: 10000, created_at: 3 }), linked({ id: "t2" }, { r1: 10000 })],
+		)
+		expect(openPairs(l)).toEqual([{ from_id: "a", to_id: "c", amount: 500, count: 1 }])
+	})
+
+	test("after a settled record is deleted, or added again", () => {
+		const paid = linked({}, { r1: 333 })
+		const deleted = { ...paid, records: [] }
+		expect(openPairs(ledger([], [deleted]))).toEqual([
+			{ from_id: "a", to_id: "b", amount: 333, count: 0 },
+		])
+		const again = record({ id: "r2", created_at: 600 })
+		expect(leftOn(ledger([again], [deleted]), "r2")).toEqual({ b: 0, c: 333 })
+	})
+
+	test("after a record that was taken off a settlement is deleted", () => {
+		const paid = linked({}, { r1: 10000, r2: -3000 })
+		const l = ledger([only("r1", "a", "b", 10000)], [{ ...paid, records: [paid.records[0]!] }])
+		expect(openPairs(l)).toEqual([{ from_id: "b", to_id: "a", amount: 3000, count: 0 }])
+	})
+
+	test("after someone who settled is taken out, or someone else paid", () => {
+		const paid = linked({}, { r1: 333 })
+		const without = record({ splits: ["a", "c"].map(person_id => ({ person_id, value: 1 })) })
+		expect(leftOn(ledger([without], [paid]), "r1")).toEqual({ b: -333, c: 500 })
+		expect(openPairs(ledger([without], [paid]))).toContainEqual({
+			from_id: "a",
+			to_id: "b",
+			amount: 333,
+			count: 1,
+		})
+
+		const moved = ledger([record({ payer_id: "c" })], [paid])
+		expect(netOf(openPairs(moved))).toEqual(balancesOf(moved))
+	})
+
+	test("after money that was too much is given back", () => {
+		const cheaper = only("r1", "a", "b", 6000)
+		const back = settlement({
+			id: "t2",
+			from_id: "a",
+			to_id: "b",
+			amount: 4000,
+			created_at: 600,
+		})
+		const l = ledger([cheaper], [linked({}, { r1: 10000 }), back])
+		expect(leftOn(l, "r1")).toEqual({ b: 0 })
+		expect(openPairs(l)).toEqual([])
+	})
+
+	test("whatever order a settlement and its records were saved in", () => {
+		const late = only("r1", "a", "b", 10000, 900)
+		expect(openPairs(ledger([late], [linked({}, { r1: 10000 })]))).toEqual([])
+		const disputed = linked({ receipt: "disputed" }, { r1: 10000 })
+		expect(openPairs(ledger([late], [disputed]))).toEqual([])
+	})
+
+	test("in whatever order people follow what it suggests", () => {
+		const l: Ledger = {
+			...ledger([
+				only("r1", "b", "a", 9000),
+				only("r2", "d", "a", 1000),
+				only("r3", "d", "c", 6000),
+				only("r4", "d", "e", 6000),
+			]),
+			people: ["a", "b", "c", "d", "e"].map(id => ({ id, name: id.toUpperCase() })),
+		}
+		const first = settleAll(l).find(p => p.from_id === "e")!
+		const paid = settlement({ ...first, id: "t9", created_at: 900 })
+		const after = { ...l, settlements: [paid] }
+		expect(openPairs(after).some(p => p.to_id === "e")).toBe(false)
+	})
+
+	test("while a settlement that didn't arrive is sorted out", () => {
+		const disputed = linked({ receipt: "disputed" }, { r1: 10000 })
+		const cheaper = ledger([only("r1", "a", "b", 6000)], [disputed])
+		expect(openPairs(cheaper)).toEqual([])
+		expect(settleAll(cheaper)).toEqual([])
+
+		// The part it didn't cover can still be settled
+		const dearer = ledger([only("r1", "a", "b", 13000)], [disputed])
+		expect(openPairs(dearer)).toEqual([{ from_id: "b", to_id: "a", amount: 3000, count: 1 }])
+
+		// It may cover something else by now, because the record it was for got cheaper
+		const moved = ledger([only("r1", "a", "b", 4000), only("r2", "a", "b", 6000)], [disputed])
+		expect(openPairs(moved)).toEqual([])
+		expect(settleAll(moved)).toEqual([])
+		expect(settlementProblem(moved, linked({ id: "t2" }, { r2: 6000 }))).toMatch("Less is left")
+
+		// Whoever is owed money overall isn't asked to clear everyone else
+		const owed = ledger([only("r1", "a", "b", 10000), only("r2", "c", "a", 9000)], [disputed])
+		expect(openPairs(owed)).toEqual([{ from_id: "a", to_id: "c", amount: 9000, count: 1 }])
+		expect(balancesOf(owed)["a"]).toBe(1000)
+		expect(settleAll(owed)).toEqual([])
+
+		// Settling one record on its own can't be too much either
+		const both = ledger(
+			[only("r1", "b", "a", 10000), only("r2", "a", "b", 2000), only("r3", "b", "a", 1000)],
+			[linked({ from_id: "a", to_id: "b", receipt: "disputed" }, { r3: 7000 })],
+		)
+		expect(openBetween(both, "a", "b").map(o => o.amount)).toEqual([2000])
+
+		// Someone else's doesn't change how much is for records
+		const early = [10, 20].map((amount, i) =>
+			settlement({ id: `e${i}`, from_id: "b", to_id: "a", amount, created_at: i }),
+		)
+		const record30 = only("r1", "a", "b", 60, 10)
+		const theirs = settlement({ id: "x", from_id: "c", amount: 1, receipt: "disputed" })
+		expect(
+			openPairs(ledger([record30], [...early, theirs])).filter(p => p.from_id === "b"),
+		).toEqual(openPairs(ledger([record30], early)))
+
+		// Only what it could be for is held back, not everything its payer owes
+		const loose = settlement({ receipt: "disputed", amount: 100 })
+		const l = ledger([only("r1", "a", "b", 100), only("r2", "c", "b", 90000)], [loose])
+		expect(openPairs(l)).toEqual([{ from_id: "b", to_id: "c", amount: 90000, count: 1 }])
+		expect(settlementProblem(l, settlement({ id: "t2", amount: 50 }))).toMatch("didn't arrive")
+	})
+})
+
+test("refuses an amount that the ledger couldn't add up", () => {
+	const amount = { amount: 1000, currency: "SGD" as const, rate: 1026 }
+	expect(amountProblem({ currency: "KRW" }, amount)).toBeNull()
+	expect(amountProblem({ currency: "KRW" }, { ...amount, rate: 1e306 })).toMatch("too large")
+	expect(amountProblem({ currency: "SGD" }, { ...amount, rate: 2 })).toMatch("has to be 1")
 })
 
 // Five people, z, y, n, r and s, who have paid for each other in every direction
@@ -472,11 +575,55 @@ describe("settling several records at once", () => {
 		)
 		expect(balancesOf(disputed)).toEqual(balancesOf(trip))
 		expect(left(disputed, "dinner")).toEqual(left(trip, "dinner"))
-		expect(settledAt(disputed)).toEqual(settledAt(trip))
 
 		expect(openBetween(disputed, "n", "z")).toEqual([{ record: trip.records[0], amount: 6939 }])
 		expect(settlementProblem(disputed, paid)).toMatch("Less is left")
-		expect(balancesOf(withDisputed(disputed))).toEqual(balancesOf(after(paid)))
+	})
+
+	test("the order of a settlement's records doesn't matter", () => {
+		const l = ledger([only("r1", "b", "a", 10000), only("r2", "a", "b", 3000)])
+		for (const ids of [
+			["r1", "r2"],
+			["r2", "r1"],
+		]) {
+			const amounts: Record<string, number> = { r1: 7000, r2: -3000 }
+			const records = ids.map(id => ({ record_id: id, amount: amounts[id]! }))
+			const paid = settlement({ from_id: "a", to_id: "b", amount: 4000, records })
+			const after = { ...l, settlements: [paid] }
+			expect(leftOn(after, "r1")).toEqual({ a: 3000 })
+			expect(leftOn(after, "r2")).toEqual({ b: 0 })
+		}
+	})
+
+	test("settling some records leaves the others open", () => {
+		const l = ledger([
+			only("d1", "b", "a", 10000, 1),
+			only("d2", "b", "a", 10000, 2),
+			only("d3", "b", "a", 10000, 3),
+			only("lunch", "a", "b", 10000, 4),
+		])
+		const parts = { d1: 10000, d2: 10000, lunch: -10000 }
+		const records = Object.entries(parts).map(([record_id, amount]) => ({ record_id, amount }))
+		const paid = settlement({
+			from_id: "a",
+			to_id: "b",
+			amount: 10000,
+			records,
+			created_at: 9,
+		})
+		const after = { ...l, settlements: [paid] }
+		expect(openBetween(after, "a", "b").map(o => [o.record.id, o.amount])).toEqual([
+			["d3", 10000],
+		])
+	})
+
+	test("a new settlement has to be checked again after any dispute", () => {
+		const l = ledger([only("r1", "a", "b", 10000), only("r2", "c", "a", 10000)])
+		const theirs = settlement({ amount: 10000, receipt: "disputed" })
+		expect(settleAll(l)).toEqual([{ from_id: "b", to_id: "c", amount: 10000 }])
+		const after = { ...l, settlements: [theirs] }
+		expect(basisOf(after, "b", "c")).not.toBe(basisOf(l, "b", "c"))
+		expect(basisOf(l, "b", "c")).toBe(basisOf(l, "c", "b"))
 	})
 
 	test("without records it only counts towards balances", () => {

@@ -12,10 +12,11 @@ import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
 import {
 	balancesOf,
-	closedState,
+	type Debt,
+	debtsOf,
 	inLedgerCurrency,
 	outstandingOf,
-	settledAt,
+	paidOf,
 	settledText,
 	sharesOf,
 } from "~/ledger"
@@ -29,8 +30,7 @@ export function LedgerChat() {
 	const { ledger, me } = useLedger()
 	const balances = balancesOf(ledger)
 	const balance = balances[me] ?? 0
-	const allSettled = Object.values(balances).every(b => b === 0)
-	const settled = settledAt(ledger)
+	const debts = debtsOf(ledger)
 
 	const [hidden, setHidden] = useState(
 		() => localStorage.getItem(`hide-settlements:${ledger.id}`) === "1",
@@ -133,8 +133,7 @@ export function LedgerChat() {
 											ledger={ledger}
 											me={me}
 											record={entry}
-											settled={settled}
-											allSettled={allSettled}
+											debts={debts}
 										/>
 									) : (
 										<SettlementRow
@@ -177,14 +176,12 @@ function RecordRow({
 	ledger,
 	me,
 	record,
-	settled,
-	allSettled,
+	debts,
 }: {
 	ledger: Ledger
 	me: string
 	record: LedgerRecord
-	settled: Record<string, number>
-	allSettled: boolean
+	debts: Debt[]
 }) {
 	const isExpense = record.type === "expense"
 	const isMine = record.payer_id === me
@@ -197,65 +194,26 @@ function RecordRow({
 
 	const total = inLedgerCurrency(ledger, record)
 	const shares = sharesOf(ledger, record, total)
-	const outstanding = outstandingOf(ledger, record)
+	const outstanding = outstandingOf(ledger, record, debts)
+	const paid = paidOf(ledger, record)
 	const money = (amount: number) => formatMoney(amount, ledger.currency)
 
 	let statusText = "Not in this split"
 	let statusTone: "positive" | "negative" | "muted" = "muted"
 
-	if (isMine) {
-		const others = Object.keys(outstanding)
-		if (!others.length) {
-			statusText = "Only you"
-		} else {
-			let openLeft = 0
-			let overpaid = 0
-			let anySettled = false
-			let anyViaBalances = false
-			let anyLinkedPaid = false
-			for (const personId of others) {
-				const left = outstanding[personId] ?? 0
-				if (left < 0) {
-					overpaid += -left
-				} else if (left === 0) {
-					anyLinkedPaid = true
-				} else {
-					const state = closedState(record, personId, settled, allSettled)
-					if (state === "settled") anySettled = true
-					else if (state === "via-balances") anyViaBalances = true
-					else openLeft += left
-				}
-			}
-			if (openLeft > 0) {
-				statusText = `${isExpense ? "You're owed" : "You owe"} ${money(openLeft)}`
-				statusTone = isExpense ? "positive" : "negative"
-			} else if (overpaid > 0) {
-				statusText = `${isExpense ? "You owe" : "You're owed"} ${money(overpaid)}`
-				statusTone = isExpense ? "negative" : "positive"
-			} else if (anyViaBalances) {
-				statusText = "Owed in Balances"
-			} else {
-				statusText = anySettled && !anyLinkedPaid ? "Settled" : "Paid back"
-			}
-		}
+	// The payer is concerned with everyone's share, and everyone else only with their own
+	const concerned = Object.keys(outstanding).filter(id => isMine || id === me)
+	const open = concerned.reduce((acc, id) => acc + Math.max(outstanding[id] ?? 0, 0), 0)
+	const overpaid = concerned.reduce((acc, id) => acc + Math.max(-(outstanding[id] ?? 0), 0), 0)
+	if (open > 0 || overpaid > 0) {
+		// Whoever paid is owed what is open, and owes what was too much. Income is the other way round.
+		const isOwed = (isMine === isExpense) === open > 0
+		statusText = `${isOwed ? "You're owed" : "You owe"} ${money(open || overpaid)}`
+		statusTone = isOwed ? "positive" : "negative"
+	} else if (concerned.length) {
+		statusText = concerned.some(id => paid[id]) ? "Paid back" : "Settled"
 	} else if (me in shares) {
-		const left = outstanding[me] ?? 0
-		if (left < 0) {
-			statusText = `Overpaid ${money(-left)}`
-			statusTone = "negative"
-		} else if (left === 0) {
-			statusText = "Paid back"
-		} else {
-			const state = closedState(record, me, settled, allSettled)
-			if (state === "settled") {
-				statusText = "Settled"
-			} else if (state === "via-balances") {
-				statusText = "Owed in Balances"
-			} else {
-				statusText = `${isExpense ? "You owe" : "You're owed"} ${money(left)}`
-				statusTone = isExpense ? "negative" : "positive"
-			}
-		}
+		statusText = "Only you"
 	}
 
 	return (

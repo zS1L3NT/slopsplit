@@ -6,8 +6,15 @@ import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
-import { balancesOf, inLedgerCurrency, openPairs, settle, sharesOf, withDisputed } from "~/ledger"
-import { CURRENCIES, formatMoney, toDecimalText } from "~/money"
+import {
+	balancesOf,
+	inLedgerCurrency,
+	MAX_DISPUTED,
+	openPairs,
+	settleAll,
+	sharesOf,
+} from "~/ledger"
+import { formatMoney } from "~/money"
 
 export function Balances() {
 	const { ledger, me } = useLedger()
@@ -17,9 +24,7 @@ export function Balances() {
 
 	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
 	const isMine = (p: { from_id: string; to_id: string }) => p.from_id === me || p.to_id === me
-	const settlements = settle(balancesOf(withDisputed(ledger))).sort(
-		(a, b) => Number(isMine(b)) - Number(isMine(a)),
-	)
+	const settlements = settleAll(ledger).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
 	const disputed = ledger.settlements
 		.filter(s => s.receipt === "disputed")
 		.sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
@@ -60,9 +65,14 @@ export function Balances() {
 					<Group>
 						{pairs.map(pair => (
 							<SettleRow
-								key={`${pair.from_id}-${pair.to_id}`}
+								key={`${pair.from_id}-${pair.to_id}-${pair.count}`}
 								pair={pair}
-								detail={` · ${pair.count} ${pair.count === 1 ? "record" : "records"}`}
+								detail={
+									pair.count
+										? ` · ${pair.count} ${pair.count === 1 ? "record" : "records"}`
+										: " · not for a record"
+								}
+								source={pair.count ? undefined : "loose"}
 							/>
 						))}
 					</Group>
@@ -161,10 +171,15 @@ export function Balances() {
 			<Section title="Settle everything">
 				<p className="font-detail px-0.5 text-sm text-muted-foreground">
 					{settlements.length
-						? "The fewest settlements that clear everyone. They aren't tied to records, and you may pay someone you don't owe directly."
-						: disputed.length
-							? "Nothing else to settle, apart from what didn't arrive."
-							: "Everyone is settled up."}
+						? "A shorter way to clear everyone, instead of Settle up. These aren't tied to records, and you may pay someone you don't owe directly." +
+							(disputed.length
+								? " What depends on money that didn't arrive is left out."
+								: "")
+						: disputed.length > MAX_DISPUTED
+							? "Too many settlements didn't arrive to work out what's left. Sort some of those out first."
+							: disputed.length
+								? "Nothing else to settle, apart from what didn't arrive."
+								: "Everyone is settled up."}
 				</p>
 				{settlements.length > 0 && (
 					<Group>
@@ -172,12 +187,7 @@ export function Balances() {
 							<SettleRow
 								key={`${settlement.from_id}-${settlement.to_id}`}
 								pair={settlement}
-								params={{
-									amount: toDecimalText(
-										settlement.amount,
-										CURRENCIES[ledger.currency],
-									),
-								}}
+								source="all"
 							/>
 						))}
 					</Group>
@@ -190,11 +200,12 @@ export function Balances() {
 function SettleRow({
 	pair,
 	detail,
-	params,
+	source,
 }: {
 	pair: { from_id: string; to_id: string; amount: number }
 	detail?: string
-	params?: Record<string, string>
+	/** Where the form finds the amount, when it isn't for records. */
+	source?: "all" | "loose"
 }) {
 	const { ledger, me } = useLedger()
 	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
@@ -218,7 +229,7 @@ function SettleRow({
 					to={`/ledgers/${ledger.id}/settlements/new?${new URLSearchParams({
 						from: pair.from_id,
 						to: pair.to_id,
-						...params,
+						...(source && { for: source }),
 					})}`}
 				>
 					Settle

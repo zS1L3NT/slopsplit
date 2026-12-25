@@ -3,16 +3,17 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod"
 import {
 	balancesOf,
-	closedState,
+	basisOf,
 	inLedgerCurrency,
+	MAX_DISPUTED,
+	mostOwed,
 	openBetween,
 	openPairs,
 	outstandingOf,
+	paidOf,
 	resolveSplits,
-	settle,
-	settledAt,
+	settleAll,
 	sharesOf,
-	withDisputed,
 } from "~/ledger"
 import {
 	CURRENCIES,
@@ -342,8 +343,7 @@ export async function handleMcp(
 			const money = (value: number) => formatMoney(value, ledger.currency)
 
 			const outstanding = outstandingOf(ledger, record)
-			const settled = settledAt(ledger)
-			const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
+			const paid = paidOf(ledger, record)
 			const payer = name(record.payer_id)
 			const isExpense = record.type === "expense"
 
@@ -351,12 +351,9 @@ export async function handleMcp(
 				const left = outstanding[personId]
 				if (left === undefined) return isExpense ? "paid for this" : "received this"
 				if (left < 0) return `overpaid by ${money(-left)}`
-				if (left === 0) return isExpense ? "paid back" : "paid out"
-
-				const settlement = closedState(record, personId, settled, allSettled)
-				if (settlement === "settled") return "settled through balances"
-				if (settlement === "via-balances") {
-					return `${payer} is settled up, so this is now part of the group's balances`
+				if (left === 0) {
+					if (paid[personId] !== shares[personId]) return "settled through balances"
+					return isExpense ? "paid back" : "paid out"
 				}
 				return isExpense
 					? `still owes ${payer} ${money(left)}`
@@ -372,6 +369,9 @@ export async function handleMcp(
 					([personId, share]) =>
 						`- ${name(personId)}: ${money(share)}, ${stateOf(personId)}`,
 				),
+				...Object.keys(outstanding)
+					.filter(personId => !(personId in shares))
+					.map(personId => `- ${name(personId)}: not in the split, ${stateOf(personId)}`),
 				settlements.length ? "Linked settlements:" : "No linked settlements.",
 				...settlements.map(t => `- ${t.date} ${settlementLine(ledger, t)}`),
 			)
@@ -424,7 +424,7 @@ export async function handleMcp(
 			if (twin) return text(alreadyAdded(recordLine(ledger, twin)))
 
 			const id = crypto.randomUUID()
-			await saveRecord(db, callerOf(ledger), ledger.id, id, data, null)
+			await saveRecord(db, callerOf(ledger), ledger.id, id, data, null, ledger.currency)
 			return text(
 				`Added on ${data.date}: ${recordLine(ledger, { ...data, id, created_at: 0 })}`,
 			)
@@ -505,7 +505,7 @@ export async function handleMcp(
 				)
 			}
 
-			await saveRecord(db, callerOf(ledger), ledger.id, id, data, record)
+			await saveRecord(db, callerOf(ledger), ledger.id, id, data, record, ledger.currency)
 			return text(`Saved ${recordLine(ledger, { ...data, id, created_at })}`)
 		},
 	)
@@ -549,6 +549,10 @@ export async function handleMcp(
 				date: settlementFields.date,
 				title: settlementFields.title.default("Settlement"),
 				repeat,
+				more_than_owed: z
+					.boolean()
+					.default(false)
+					.describe("Only true when the user confirms they gave more than what is owed"),
 			},
 			annotations: { destructiveHint: false, idempotentHint: false },
 		},
@@ -614,11 +618,40 @@ export async function handleMcp(
 				image_id: null,
 			})
 
-			const twin = !input.repeat && recentTwin(ledger.settlements, data)
+			// Someone could have added the same money in the app, for a record or with another note
+			const since = Date.now() - REPEAT_MINUTES * 60 * 1000
+			const twin =
+				!input.repeat &&
+				ledger.settlements.find(
+					s =>
+						s.created_at > since &&
+						s.from_id === data.from_id &&
+						s.to_id === data.to_id &&
+						// The same foreign money can come to something else at another rate
+						((s.amount === data.amount && s.currency === data.currency) ||
+							inLedgerCurrency(ledger, s) === inLedgerCurrency(ledger, data)),
+				)
 			if (twin) return text(alreadyAdded(settlementLine(ledger, twin)))
 
+			const most = mostOwed(ledger, from.id, to.id)
+			const given = inLedgerCurrency(ledger, data)
+			if (!records.length && given > most && !input.more_than_owed) {
+				const money = (value: number) => formatMoney(value, ledger.currency)
+				throw new Error(
+					`Nothing was added, because ${from.name} only owes ${to.name} ${money(most)} now, not ${money(given)}. ` +
+						"It may be settled already. Check with the user, then try again with more_than_owed if they really gave that much.",
+				)
+			}
+
 			const id = crypto.randomUUID()
-			await saveSettlement(db, callerOf(ledger), ledger, id, data)
+			await saveSettlement(
+				db,
+				callerOf(ledger),
+				ledger.id,
+				id,
+				data,
+				basisOf(ledger, from.id, to.id),
+			)
 			const receipt = to.id === ledger.me ? "confirmed" : "unconfirmed"
 			return text(`Added on ${date}: ${settlementLine(ledger, { ...data, id, receipt })}`)
 		},
@@ -648,7 +681,7 @@ export async function handleMcp(
 				title: input.title ?? settlement.title,
 				date: input.date ?? settlement.date,
 			})
-			await saveSettlement(db, callerOf(ledger), ledger, input.id, data)
+			await saveSettlement(db, callerOf(ledger), ledger.id, input.id, data)
 			return text(`Saved ${settlementLine(ledger, { ...settlement, ...data })}`)
 		},
 	)
@@ -756,7 +789,7 @@ export async function handleMcp(
 		{
 			title: "Settle up",
 			description:
-				"Who owes whom on open records, and the fewest settlements that would clear every balance instead. " +
+				"Who owes whom, and a shorter list of settlements that would clear every balance instead. Use one or the other, not both. " +
 				"Once one is paid, record it with add_settlement.",
 			inputSchema: { ledger: ledgerName },
 			annotations: { readOnlyHint: true },
@@ -773,24 +806,39 @@ export async function handleMcp(
 						...disputed.map(s => `- ${settlementLine(ledger, s)}`),
 					]
 				: []
-			const fewest = settle(balancesOf(withDisputed(ledger)))
-			if (!fewest.length) {
+			const all = settleAll(ledger)
+			if (!pairs.length) {
 				return text(
 					...disputedLines,
-					disputed.length ? "Nothing else to settle." : "Everyone is settled up.",
+					disputed.length > MAX_DISPUTED
+						? "Too many settlements didn't arrive to work out what is left, so some of those have to be sorted out first."
+						: disputed.length
+							? "Nothing else to settle."
+							: "Everyone is settled up.",
 				)
 			}
 
 			return text(
 				...(ledger.me ? [youAre(ledger)] : []),
 				...disputedLines,
-				...(pairs.length ? ["By record:"] : []),
+				"Who owes whom:",
 				...pairs.map(
 					p =>
-						`- ${name(p.from_id)} pays ${name(p.to_id)} ${money(p.amount)} for ${p.count} ${p.count === 1 ? "record" : "records"}`,
+						`- ${name(p.from_id)} pays ${name(p.to_id)} ${money(p.amount)} ${
+							p.count
+								? `for ${p.count} ${p.count === 1 ? "record" : "records"}`
+								: "that isn't for a record (add this with amount)"
+						}`,
 				),
-				"Fewest settlements, not tied to records (add these with amount):",
-				...fewest.map(p => `- ${name(p.from_id)} pays ${name(p.to_id)} ${money(p.amount)}`),
+				...(all.length
+					? [
+							"Or, instead of all of those, clear everyone with settlements that aren't for records (add these with amount):",
+							...all.map(
+								p =>
+									`- ${name(p.from_id)} pays ${name(p.to_id)} ${money(p.amount)}`,
+							),
+						]
+					: []),
 			)
 		},
 	)

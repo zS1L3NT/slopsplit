@@ -98,11 +98,12 @@ export async function saveRecord(
 	id: string,
 	input: RecordInput,
 	expected: LedgerRecord | null,
+	ledger_currency: string,
 ) {
 	await request(
 		"PUT",
 		`/ledgers/${ledgerId}/records/${id}`,
-		JSON.stringify({ ...input, expected }),
+		JSON.stringify({ ...input, expected, ledger_currency }),
 	)
 
 	// Shown right away, so that a slow or failed reload doesn't make it look like nothing was saved
@@ -115,8 +116,18 @@ export async function saveRecord(
 	void queryClient.invalidateQueries(ledgerQuery(ledgerId))
 }
 
-export async function saveSettlement(ledgerId: string, id: string, input: SettlementInput) {
-	await request("PUT", `/ledgers/${ledgerId}/settlements/${id}`, JSON.stringify(input))
+/**
+ * `basis` is for a new settlement: `basisOf` from when its amount was chosen. The server refuses if
+ * it's different by now.
+ */
+export async function saveSettlement(
+	ledgerId: string,
+	id: string,
+	input: SettlementInput,
+	basis?: string,
+) {
+	const body = JSON.stringify({ ...input, basis })
+	await request("PUT", `/ledgers/${ledgerId}/settlements/${id}`, body)
 	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
 }
 

@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { Copy } from "lucide-react"
 import { Link, Navigate, useParams } from "react-router"
 import { toast } from "sonner"
@@ -6,18 +7,11 @@ import { EntryPage } from "@/components/entry-page"
 import { Group, Section } from "@/components/page"
 import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
+import { latestLedger } from "@/lib/api"
 import { byDate, formatDate } from "@/lib/dates"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
-import {
-	balancesOf,
-	closedState,
-	inLedgerCurrency,
-	openBetween,
-	outstandingOf,
-	settledAt,
-	sharesOf,
-} from "~/ledger"
+import { inLedgerCurrency, openBetween, openDebts, outstandingOf, paidOf, sharesOf } from "~/ledger"
 import { CURRENCIES, formatMoney, toDecimalText } from "~/money"
 import type { Ledger, LedgerRecord } from "~/schemas"
 
@@ -34,8 +28,9 @@ export function RecordDetails() {
 	const name = (id: string) => (id === me ? "You" : ledger.people.find(p => p.id === id)!.name)
 
 	const total = inLedgerCurrency(ledger, record)
-	const shares = Object.entries(sharesOf(ledger, record, total))
+	const shares = sharesOf(ledger, record, total)
 	const outstanding = outstandingOf(ledger, record)
+	const paid = paidOf(ledger, record)
 	const settlements = ledger.settlements
 		.flatMap(settlement => {
 			const part = settlement.records.find(r => r.record_id === record.id)
@@ -43,46 +38,37 @@ export function RecordDetails() {
 		})
 		.sort(byDate)
 
-	const settled = settledAt(ledger)
-	const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
-	const closedOf = (id: string) => closedState(record, id, settled, allSettled)
-	const isOpen = (id: string) => outstanding[id]! > 0 && closedOf(id) === null
-
+	const openNow = openDebts(ledger)
 	// Less than what's owed while a disputed settlement covers some of it
 	const leftToSettle = (id: string) => {
 		const [from, to] = isExpense ? [id, record.payer_id] : [record.payer_id, id]
-		return openBetween(ledger, from, to).find(o => o.record.id === record.id)?.amount ?? 0
+		return (
+			openBetween(ledger, from, to, openNow).find(o => o.record.id === record.id)?.amount ?? 0
+		)
 	}
 
 	// The payer is concerned with everyone's share, and everyone else only with their own
 	const mine = Object.keys(outstanding).filter(id => isPayer || id === me)
-	const open = mine.filter(isOpen).reduce((acc, id) => acc + outstanding[id]!, 0)
+	const open = mine.reduce((acc, id) => acc + Math.max(outstanding[id] ?? 0, 0), 0)
 	const overpaid = mine.reduce((acc, id) => acc + Math.max(-(outstanding[id] ?? 0), 0), 0)
 	const isOwed = isPayer === isExpense
 
 	let subtitle = null
-	if (open > 0) {
-		subtitle = (
-			<span className={isOwed ? "text-positive" : "text-negative"}>
-				{isOwed ? "You're owed" : "You owe"} {money(open)}
-			</span>
-		)
-	} else if (overpaid > 0) {
-		subtitle = isPayer ? (
-			<span className={isExpense ? "text-negative" : "text-positive"}>
-				{isExpense ? "You owe" : "You're owed"} {money(overpaid)} back
-			</span>
-		) : (
-			<span className="text-negative">Overpaid by {money(overpaid)}</span>
-		)
+	if (open > 0 || overpaid > 0) {
+		const parts = [
+			{ amount: open, isOwed, end: "" },
+			{ amount: overpaid, isOwed: !isOwed, end: " back" },
+		].filter(p => p.amount > 0)
+		subtitle = parts.map(p => (
+			<div key={p.end} className={p.isOwed ? "text-positive" : "text-negative"}>
+				{p.isOwed ? "You're owed" : "You owe"} {money(p.amount)}
+				{p.end}
+			</div>
+		))
 	} else if (mine.length > 0) {
-		const anyViaBalances = mine.some(
-			id => outstanding[id]! > 0 && closedOf(id) === "via-balances",
-		)
-		const anyLinkedPaid = mine.some(id => outstanding[id]! <= 0)
 		subtitle = (
 			<span className="text-muted-foreground">
-				{anyViaBalances ? "Owed in Balances" : anyLinkedPaid ? "Paid back" : "Settled"}
+				{mine.some(id => paid[id]) ? "Paid back" : "Settled"}
 			</span>
 		)
 	}
@@ -103,26 +89,22 @@ export function RecordDetails() {
 				</Group>
 			</Section>
 
-			<Section title={`Split between ${shares.length}`}>
+			<Section title={`Split between ${Object.keys(shares).length}`}>
 				<Group>
-					{shares.map(([personId, share]) => {
+					{/* Also anyone who settled this and was then taken out of the split */}
+					{Object.keys({ ...shares, ...outstanding }).map(personId => {
+						const share = shares[personId] ?? 0
 						const left = outstanding[personId]
-						const toSettle =
-							left !== undefined && isOpen(personId) ? leftToSettle(personId) : 0
-						const settlement =
-							left !== undefined && left > 0 ? closedOf(personId) : null
-						const state =
-							left === undefined || (left === share && settlement === null)
-								? ""
-								: left < 0
-									? `, overpaid by ${money(-left)}`
-									: left === 0
-										? ", paid back"
-										: settlement === "settled"
-											? ", settled in Balances"
-											: settlement === "via-balances"
-												? ", owed in Balances"
-												: `, ${money(left)} left`
+						const toSettle = left !== undefined && left > 0 ? leftToSettle(personId) : 0
+
+						let state = ""
+						if (left !== undefined && left < 0) state = `, overpaid by ${money(-left)}`
+						else if (left === 0) {
+							state =
+								paid[personId] === share ? ", paid back" : ", settled in Balances"
+						} else if (left !== undefined && left !== share) {
+							state = `, ${money(left)} left`
+						}
 
 						return (
 							<div
@@ -147,12 +129,7 @@ export function RecordDetails() {
 									</div>
 								</div>
 								{toSettle > 0 && (
-									<Settle
-										ledger={ledger}
-										record={record}
-										personId={personId}
-										left={toSettle}
-									/>
+									<Settle ledger={ledger} record={record} personId={personId} />
 								)}
 							</div>
 						)
@@ -213,14 +190,37 @@ function Settle({
 	ledger,
 	record,
 	personId,
-	left,
 }: {
 	ledger: Ledger
 	record: LedgerRecord
 	personId: string
-	left: number
 }) {
 	const isExpense = record.type === "expense"
+	const [from, to] = isExpense ? [personId, record.payer_id] : [record.payer_id, personId]
+
+	const copy = useMutation({
+		networkMode: "always",
+		mutationFn: async () => {
+			// What this page shows could have been settled a moment ago
+			const amount = latestLedger(ledger.id).then(latest => {
+				const open = openBetween(latest, from, to).find(o => o.record.id === record.id)
+				if (!open || open.amount <= 0) throw new Error("Nothing is left to settle here now")
+				return open.amount
+			})
+			const text = amount.then(a => toDecimalText(a, CURRENCIES[ledger.currency]))
+			const type = "text/plain"
+			// Safari only copies right after a tap, unless it's given something to wait for
+			await navigator.clipboard
+				.write([new ClipboardItem({ [type]: text.then(t => new Blob([t], { type })) })])
+				.catch(async () => {
+					await amount
+					throw new Error("Couldn't copy the amount")
+				})
+			return amount
+		},
+		onSuccess: amount => toast.success(`${formatMoney(amount, ledger.currency)} copied`),
+		onError: error => toast.error(error.message),
+	})
 
 	return (
 		<div className="flex shrink-0 items-center gap-1">
@@ -229,22 +229,16 @@ function Settle({
 				size="icon"
 				aria-label="Copy amount"
 				className="text-muted-foreground"
-				onClick={() =>
-					navigator.clipboard
-						.writeText(toDecimalText(left, CURRENCIES[ledger.currency]))
-						.then(
-							() => toast.success("Amount copied"),
-							() => toast.error("Couldn't copy the amount"),
-						)
-				}
+				onClick={() => copy.mutate()}
+				disabled={copy.isPending}
 			>
 				<Copy />
 			</Button>
 			<Button variant="tint" size="sm" asChild>
 				<Link
 					to={`/ledgers/${ledger.id}/settlements/new?${new URLSearchParams({
-						from: isExpense ? personId : record.payer_id,
-						to: isExpense ? record.payer_id : personId,
+						from,
+						to,
 						record: record.id,
 					})}`}
 				>

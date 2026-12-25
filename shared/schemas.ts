@@ -82,7 +82,7 @@ export const settlementInput = z
 						.refine(a => a !== 0),
 				}),
 			)
-			.max(100),
+			.max(1000),
 		image_id: id.nullable(),
 	})
 	.refine(s => s.from_id !== s.to_id, { error: "Pick two different people" })

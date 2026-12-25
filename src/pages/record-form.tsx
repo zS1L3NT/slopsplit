@@ -109,6 +109,8 @@ function Form() {
 	const hasTyped = Object.values(typed).some(v => v.trim() !== "")
 
 	const [openedWith] = useState(() => record && moneyKey(record))
+	// What was typed would mean something else in another currency
+	const [openedCurrency] = useState(ledger.currency)
 	// The last try, which may have been saved even if it looked like it failed
 	const sent = useRef<RecordInput | null>(null)
 	const [review, setReview] = useState<Review | null>(null)
@@ -139,6 +141,9 @@ function Form() {
 			// This page can be behind, so the edit goes on top of what's stored right now
 			const latest = await latestLedger(ledger.id)
 			const stored = latest.records.find(r => r.id === id) ?? null
+			if (latest.currency !== openedCurrency || ledger.currency !== openedCurrency) {
+				throw new Error("The ledger's currency changed, so go back and start again")
+			}
 			if (!stored && record) throw new Error("Someone deleted this while you were editing")
 			// Edits keep the stored split, but a new record is for everyone this page knew about
 			if (!stored && latest.people.some(p => !(p.id in included))) {
@@ -166,7 +171,7 @@ function Form() {
 			// Upload attached photo only after every field and split validates cleanly
 			await entry.submit()
 			sent.current = merged
-			await saveRecord(ledger.id, id, merged, stored)
+			await saveRecord(ledger.id, id, merged, stored, openedCurrency)
 			return true
 		},
 		onError: error => toast.error(error.message),

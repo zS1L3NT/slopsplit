@@ -1,5 +1,5 @@
 import { HTTPException } from "hono/http-exception"
-import { settlementProblem } from "~/ledger"
+import { amountProblem, basisOf, settlementProblem } from "~/ledger"
 import {
 	addedSettlementText,
 	deletedText,
@@ -60,9 +60,41 @@ export async function loadLedger(
 }
 
 /**
+ * Saves what `prepare` returns, or nothing when that's null. If anything else in the ledger is
+ * written after `prepare` read it, that could make its checks wrong, so then it all runs again.
+ */
+export async function write(
+	db: D1Database,
+	ledgerId: string,
+	prepare: () => Promise<D1PreparedStatement[] | null>,
+) {
+	while (true) {
+		const version = await db
+			.prepare("SELECT version FROM ledgers WHERE id = ?")
+			.bind(ledgerId)
+			.first<number>("version")
+		const writes = await prepare()
+		if (!writes) return false
+
+		// `version` can't be null, so this cancels the whole batch if anything was written meanwhile
+		const claim = db
+			.prepare(
+				"UPDATE ledgers SET version = CASE version WHEN ? THEN version + 1 END WHERE id = ?",
+			)
+			.bind(version, ledgerId)
+		try {
+			await db.batch([claim, ...writes])
+			return true
+		} catch (error) {
+			if (!(error as Error).message.includes("ledgers.version")) throw error
+		}
+	}
+}
+
+/**
  * Adds or changes a record. `expected` is the stored copy that the change was made from, or null for
  * a new record. Anything else being stored means someone changed it since, and saving over that
- * would undo their change without anyone seeing it.
+ * would undo their change without anyone seeing it. `ledgerCurrency` is what the rate converts to.
  */
 export async function saveRecord(
 	db: D1Database,
@@ -71,50 +103,44 @@ export async function saveRecord(
 	id: string,
 	input: RecordInput,
 	expected: RecordInput | null,
+	ledgerCurrency: string | undefined,
 ) {
 	const { splits, ...record } = input
 
 	await checkNotElsewhere(db, ledgerId, "records", id)
-	await checkBelongs(db, ledgerId, "people", [record.payer_id, ...splits.map(s => s.person_id)])
-	await checkBelongs(db, ledgerId, "images", [record.image_id])
 
-	// Read before the record, so that a change between the two fails the write below
-	const version = await db
-		.prepare("SELECT version FROM ledgers WHERE id = ?")
-		.bind(ledgerId)
-		.first<number>("version")
-	const before = await findRecord(db, ledgerId, id)
-	// An earlier try was saved, but its reply got lost
-	if (sameRecord(before, input)) return
-	if (!sameRecord(before, expected)) {
-		throw new HTTPException(409, {
-			message: "Someone changed this record, reload and try again",
-		})
-	}
+	let before: LedgerRecord | null = null
+	const isSaved = await write(db, ledgerId, async () => {
+		await checkBelongs(db, ledgerId, "people", [
+			record.payer_id,
+			...splits.map(s => s.person_id),
+		])
+		await checkBelongs(db, ledgerId, "images", [record.image_id])
 
-	const writes = [
-		// `version` can't be null, so this cancels the whole batch if anything was written meanwhile
-		db
-			.prepare(
-				"UPDATE ledgers SET version = CASE version WHEN ? THEN version + 1 END WHERE id = ?",
-			)
-			.bind(version, ledgerId),
-		deleteImage(db, "records", ledgerId, id, record.image_id),
-		upsert(db, "records", { id, ledger_id: ledgerId, ...record, created_at: Date.now() }),
-		db.prepare("DELETE FROM record_splits WHERE record_id = ?").bind(id),
-		...splits.map(split =>
-			db
-				.prepare("INSERT INTO record_splits (record_id, person_id, value) VALUES (?, ?, ?)")
-				.bind(id, split.person_id, split.value),
-		),
-	]
-	try {
-		await db.batch(writes)
-	} catch (error) {
-		if (!(error as Error).message.includes("ledgers.version")) throw error
-		// Often it was another entry that changed, so this looks at the record again
-		return saveRecord(db, caller, ledgerId, id, input, expected)
-	}
+		before = await findRecord(db, ledgerId, id)
+		// An earlier try was saved, but its reply got lost
+		if (sameRecord(before, input)) return null
+		if (!sameRecord(before, expected)) {
+			throw new HTTPException(409, {
+				message: "Someone changed this record, reload and try again",
+			})
+		}
+		await checkAmount(db, ledgerId, record, ledgerCurrency)
+
+		return [
+			deleteImage(db, "records", ledgerId, id, record.image_id),
+			upsert(db, "records", { id, ledger_id: ledgerId, ...record, created_at: Date.now() }),
+			db.prepare("DELETE FROM record_splits WHERE record_id = ?").bind(id),
+			...splits.map(split =>
+				db
+					.prepare(
+						"INSERT INTO record_splits (record_id, person_id, value) VALUES (?, ?, ?)",
+					)
+					.bind(id, split.person_id, split.value),
+			),
+		]
+	})
+	if (!isSaved) return
 	notify(db, caller, ledgerId, { path: `/records/${id}`, tag: id }, (ledger, actor) =>
 		savedRecordText(ledger, actor, before, { ...input, id, created_at: 0 }),
 	)
@@ -123,58 +149,84 @@ export async function saveRecord(
 /**
  * Adds a settlement, or changes the note, date or photo of one. Its money never changes, because
  * that would be a way around needing the payer's approval to remove it.
+ *
+ * `basis` is `basisOf` from when the amount of a new one was chosen. If it's different by now,
+ * someone may have settled the same thing already. An edit has none, so that an old one can't bring
+ * back a settlement that was removed.
  */
 export async function saveSettlement(
 	db: D1Database,
 	caller: Caller,
-	{ id: ledgerId, ...ledger }: Pick<Ledger, "id" | "title" | "icon" | "currency">,
+	ledgerId: string,
 	id: string,
 	input: SettlementInput,
+	basis?: string,
 ) {
 	const { records, ...settlement } = input
 
 	await checkNotElsewhere(db, ledgerId, "settlements", id)
-	await checkBelongs(db, ledgerId, "people", [settlement.from_id, settlement.to_id])
-	await checkBelongs(
-		db,
-		ledgerId,
-		"records",
-		records.map(r => r.record_id),
-	)
-	await checkBelongs(db, ledgerId, "images", [settlement.image_id])
 
-	const current = await loadLedger(db, { id: ledgerId, ...ledger })
-	const before = current.settlements.find(s => s.id === id)
-	if (before && moneyOf(before) !== moneyOf(input)) {
-		throw new HTTPException(409, {
-			message: "A settlement's money can't be changed, so remove it and add it again",
-		})
-	}
-	const problem = before ? null : settlementProblem(current, input)
-	if (problem) throw new HTTPException(409, { message: problem })
+	let before: Settlement | undefined
+	await write(db, ledgerId, async () => {
+		await checkBelongs(db, ledgerId, "people", [settlement.from_id, settlement.to_id])
+		await checkBelongs(
+			db,
+			ledgerId,
+			"records",
+			records.map(r => r.record_id),
+		)
+		await checkBelongs(db, ledgerId, "images", [settlement.image_id])
 
-	await db.batch([
-		deleteImage(db, "settlements", ledgerId, id, settlement.image_id),
-		upsert(db, "settlements", {
-			id,
-			ledger_id: ledgerId,
-			...settlement,
-			// An edit leaves it as it is. Whoever received it knows that it arrived.
-			...(before
-				? {}
-				: { receipt: settlement.to_id === caller.personId ? "confirmed" : "unconfirmed" }),
-			created_at: Date.now(),
-		}),
-		...(before ? [] : records).map(part =>
+		const ledger = await db
+			.prepare("SELECT id, title, icon, currency FROM ledgers WHERE id = ?")
+			.bind(ledgerId)
+			.first<Pick<Ledger, "id" | "title" | "icon" | "currency">>()
+		const current = await loadLedger(db, ledger!)
+		before = current.settlements.find(s => s.id === id)
+		if (before && moneyOf(before) !== moneyOf(input)) {
+			throw new HTTPException(409, {
+				message: "A settlement's money can't be changed, so remove it and add it again",
+			})
+		}
+		if (!before) {
+			if (!basis) {
+				throw new HTTPException(409, {
+					message: "This settlement was removed, or this page is old. Reload to see",
+				})
+			}
+			const problem =
+				amountProblem(current, input) ??
+				settlementProblem(current, input) ??
+				(basis !== basisOf(current, settlement.from_id, settlement.to_id)
+					? "What these two owe has changed since you opened this, so go back and check"
+					: null)
+			if (problem) throw new HTTPException(409, { message: problem })
+		}
+
+		return [
+			deleteImage(db, "settlements", ledgerId, id, settlement.image_id),
+			upsert(db, "settlements", {
+				id,
+				ledger_id: ledgerId,
+				...settlement,
+				// An edit leaves it as it is. Whoever received it knows that it arrived.
+				...(before
+					? {}
+					: {
+							receipt:
+								settlement.to_id === caller.personId ? "confirmed" : "unconfirmed",
+						}),
+				created_at: Date.now(),
+			}),
+			// In one statement, because one request can only run so many
 			db
 				.prepare(
-					`INSERT INTO settlement_records (settlement_id, record_id, amount) VALUES (?, ?, ?)
-					ON CONFLICT DO NOTHING`,
+					`INSERT INTO settlement_records (settlement_id, record_id, amount)
+					SELECT ?, value ->> 'record_id', value ->> 'amount' FROM json_each(?)`,
 				)
-				.bind(id, part.record_id, part.amount),
-		),
-		bumpVersion(db, ledgerId),
-	])
+				.bind(id, JSON.stringify(before ? [] : records)),
+		]
+	})
 	if (!before) {
 		notify(db, caller, ledgerId, { path: `/settlements/${id}`, tag: id }, (people, actor) =>
 			addedSettlementText(people, actor, input),
@@ -193,34 +245,37 @@ export async function saveReceipt(
 	id: string,
 	input: ReceiptInput,
 ) {
-	const settlement = await findSettlement(db, ledgerId, id)
-	if (!settlement) throw new HTTPException(404, { message: "This settlement doesn't exist" })
-	if (settlement.to_id !== caller.personId) {
-		throw new HTTPException(403, {
-			message: "Only the person who received a settlement can say whether it arrived",
-		})
-	}
-	if (settlement.receipt === input.receipt) return
-	if (settlement.receipt === "confirmed") {
-		throw new HTTPException(409, {
-			message: "You already confirmed this, so ask the person who paid to remove it",
-		})
-	}
+	let settlement: Settlement | null = null
+	const isSaved = await write(db, ledgerId, async () => {
+		settlement = await findSettlement(db, ledgerId, id)
+		if (!settlement) throw new HTTPException(404, { message: "This settlement doesn't exist" })
+		if (settlement.to_id !== caller.personId) {
+			throw new HTTPException(403, {
+				message: "Only the person who received a settlement can say whether it arrived",
+			})
+		}
+		if (settlement.receipt === input.receipt) return null
+		if (settlement.receipt === "confirmed") {
+			throw new HTTPException(409, {
+				message: "You already confirmed this, so ask the person who paid to remove it",
+			})
+		}
 
-	await db.batch([
-		// Either of them can remove a disputed one, so nobody has to approve that any more
-		db
-			.prepare(
-				`UPDATE settlements SET receipt = ?1,
-					removal_requested_at = iif(?1 = 'disputed', NULL, removal_requested_at),
-					removal_requested_by = iif(?1 = 'disputed', NULL, removal_requested_by)
-				WHERE id = ?2 AND ledger_id = ?3`,
-			)
-			.bind(input.receipt, id, ledgerId),
-		bumpVersion(db, ledgerId),
-	])
+		return [
+			// Either of them can remove a disputed one, so nobody has to approve that any more
+			db
+				.prepare(
+					`UPDATE settlements SET receipt = ?1,
+						removal_requested_at = iif(?1 = 'disputed', NULL, removal_requested_at),
+						removal_requested_by = iif(?1 = 'disputed', NULL, removal_requested_by)
+					WHERE id = ?2 AND ledger_id = ?3`,
+				)
+				.bind(input.receipt, id, ledgerId),
+		]
+	})
+	if (!isSaved) return
 	notify(db, caller, ledgerId, { path: `/settlements/${id}`, tag: id }, (people, actor) =>
-		receiptText(people, actor, settlement, input),
+		receiptText(people, actor, settlement!, input),
 	)
 }
 
@@ -232,27 +287,37 @@ export async function requestRemoval(
 	id: string,
 	requested: boolean,
 ) {
-	const settlement = await findSettlement(db, ledgerId, id)
-	if (!settlement) throw new HTTPException(404, { message: "This settlement doesn't exist" })
-	if (settlement.receipt === "disputed") {
-		throw new HTTPException(409, {
-			message: "This didn't arrive, so only the two people in it can remove it",
-		})
-	}
-	if (requested === (settlement.removal_requested_at !== null)) return
+	let settlement: Settlement | null = null
+	const isSaved = await write(db, ledgerId, async () => {
+		settlement = await findSettlement(db, ledgerId, id)
+		if (!settlement) throw new HTTPException(404, { message: "This settlement doesn't exist" })
+		if (settlement.receipt === "disputed") {
+			throw new HTTPException(409, {
+				message: "This didn't arrive, so only the two people in it can remove it",
+			})
+		}
+		if (requested === (settlement.removal_requested_at !== null)) return null
 
-	if (requested && caller.personId) await checkBelongs(db, ledgerId, "people", [caller.personId])
-	await db.batch([
-		db
-			.prepare(
-				`UPDATE settlements SET removal_requested_at = ?, removal_requested_by = ?
-				WHERE id = ? AND ledger_id = ?`,
-			)
-			.bind(requested ? Date.now() : null, requested ? caller.personId : null, id, ledgerId),
-		bumpVersion(db, ledgerId),
-	])
+		if (requested && caller.personId) {
+			await checkBelongs(db, ledgerId, "people", [caller.personId])
+		}
+		return [
+			db
+				.prepare(
+					`UPDATE settlements SET removal_requested_at = ?, removal_requested_by = ?
+					WHERE id = ? AND ledger_id = ?`,
+				)
+				.bind(
+					requested ? Date.now() : null,
+					requested ? caller.personId : null,
+					id,
+					ledgerId,
+				),
+		]
+	})
+	if (!isSaved) return
 	notify(db, caller, ledgerId, { path: `/settlements/${id}`, tag: id }, (people, actor) =>
-		removalText(people, actor, settlement, requested),
+		removalText(people, actor, settlement!, requested),
 	)
 }
 
@@ -268,28 +333,31 @@ export async function deleteEntry(
 	ledgerId: string,
 	id: string,
 ) {
-	const before = await (table === "records" ? findRecord : findSettlement)(db, ledgerId, id)
-	const isAllowed =
-		!before ||
-		!("from_id" in before) ||
-		before.from_id === caller.personId ||
-		(before.receipt === "disputed" && before.to_id === caller.personId)
-	if (!isAllowed) {
-		throw new HTTPException(403, {
-			message: "Only the person who paid can remove a settlement, so ask them to approve it",
-		})
-	}
+	let before: LedgerRecord | Settlement | null = null
+	const isSaved = await write(db, ledgerId, async () => {
+		before = await (table === "records" ? findRecord : findSettlement)(db, ledgerId, id)
+		if (!before) return null
 
-	await db.batch([
-		deleteImage(db, table, ledgerId, id, null),
-		db.prepare(`DELETE FROM ${table} WHERE id = ? AND ledger_id = ?`).bind(id, ledgerId),
-		bumpVersion(db, ledgerId),
-	])
-	if (before) {
-		notify(db, caller, ledgerId, { tag: id }, (ledger, actor) =>
-			deletedText(ledger, actor, before),
-		)
-	}
+		const isAllowed =
+			!("from_id" in before) ||
+			before.from_id === caller.personId ||
+			(before.receipt === "disputed" && before.to_id === caller.personId)
+		if (!isAllowed) {
+			throw new HTTPException(403, {
+				message:
+					"Only the person who paid can remove a settlement, so ask them to approve it",
+			})
+		}
+
+		return [
+			deleteImage(db, table, ledgerId, id, null),
+			db.prepare(`DELETE FROM ${table} WHERE id = ? AND ledger_id = ?`).bind(id, ledgerId),
+		]
+	})
+	if (!isSaved) return
+	notify(db, caller, ledgerId, { tag: id }, (ledger, actor) =>
+		deletedText(ledger, actor, before!),
+	)
 }
 
 /** Everything about a settlement that decides who owes what. */
@@ -332,8 +400,23 @@ export function upsert(db: D1Database, table: string, row: Record<string, string
 		.bind(...Object.values(row))
 }
 
-function bumpVersion(db: D1Database, ledgerId: string) {
-	return db.prepare("UPDATE ledgers SET version = version + 1 WHERE id = ?").bind(ledgerId)
+async function checkAmount(
+	db: D1Database,
+	ledgerId: string,
+	entry: Pick<RecordInput, "amount" | "currency" | "rate">,
+	ledgerCurrency: string | undefined,
+) {
+	const ledger = await db
+		.prepare("SELECT currency FROM ledgers WHERE id = ?")
+		.bind(ledgerId)
+		.first<Pick<Ledger, "currency">>()
+	if (ledger!.currency !== ledgerCurrency) {
+		throw new HTTPException(409, {
+			message: "The ledger's currency changed, or this page is old. Reload and try again",
+		})
+	}
+	const problem = amountProblem(ledger!, entry)
+	if (problem) throw new HTTPException(400, { message: problem })
 }
 
 async function findRecord(db: D1Database, ledgerId: string, id: string) {

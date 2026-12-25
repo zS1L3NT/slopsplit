@@ -1,11 +1,4 @@
-import {
-	balancesOf,
-	closedState,
-	inLedgerCurrency,
-	outstandingOf,
-	settledAt,
-	sharesOf,
-} from "./ledger"
+import { inLedgerCurrency, outstandingOf, paidOf, sharesOf } from "./ledger"
 import type { Ledger, LedgerRecord, RecordInput } from "./schemas"
 
 /** Everything about a record that decides who owes what, in a form that compares with ===. */
@@ -65,8 +58,8 @@ export function mergeRecord(
 
 /**
  * Whose shares an edit changes, in the ledger's currency. `after` is null for someone taken out of
- * the split. `paid` is what they already settled on this record, and `isClosed` means that their
- * share was settled through balances instead.
+ * the split. `paid` is what they already settled on this record, and `isClosed` means that
+ * money which wasn't for a record settled some of it.
  */
 export function shareChanges(ledger: Ledger, before: LedgerRecord, edited: RecordInput) {
 	const after = { ...before, ...edited }
@@ -76,14 +69,12 @@ export function shareChanges(ledger: Ledger, before: LedgerRecord, edited: Recor
 	const isMoved = before.payer_id !== after.payer_id || before.type !== after.type
 
 	const outstanding = outstandingOf(ledger, before)
-	const settled = settledAt(ledger)
-	const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
+	const paidBack = paidOf(ledger, before)
 
 	return ledger.people.flatMap(({ id }) => {
 		const share = old[id] ?? null
-		const left = outstanding[id]
-		const paid = share !== null && left !== undefined ? share - left : 0
-		const isClosed = !!left && closedState(before, id, settled, allSettled) === "settled"
+		const paid = paidBack[id] ?? 0
+		const isClosed = id in outstanding && outstanding[id]! < (share ?? 0) - paid
 
 		if (share === (next[id] ?? null) && !(isMoved && (paid || isClosed))) return []
 		return [{ person_id: id, before: share, after: next[id] ?? null, paid, isClosed }]
