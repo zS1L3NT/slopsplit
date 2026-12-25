@@ -12,6 +12,7 @@ import {
 	settle,
 	settledAt,
 	sharesOf,
+	withDisputed,
 } from "~/ledger"
 import {
 	CURRENCIES,
@@ -40,6 +41,7 @@ import {
 	deleteEntry,
 	loadLedger,
 	requestRemoval,
+	saveReceipt,
 	saveRecord,
 	saveSettlement,
 } from "./ledgers"
@@ -516,7 +518,8 @@ export async function handleMcp(
 				"Records money one person gave another to pay back what they owe. One settlement can cover many records. " +
 				"Leave records and amount out to settle everything open between the two, or list the records it covers. " +
 				"Records the receiver owes on are taken off the total. " +
-				"Pass only amount for money that isn't for any record.",
+				"Pass only amount for money that isn't for any record. " +
+				"It counts straight away, and the receiver is asked whether it arrived unless they are the user.",
 			inputSchema: {
 				ledger: ledgerName,
 				from: person.describe("Who gave the money"),
@@ -573,7 +576,7 @@ export async function handleMcp(
 				if (!left) {
 					const { title } = recordOf(ledger, record_id)
 					throw new Error(
-						`Nothing is open on ${title} between ${from.name} and ${to.name}`,
+						`Nothing is open on ${title} between ${from.name} and ${to.name}${ifDisputed(ledger)}`,
 					)
 				}
 				return {
@@ -587,7 +590,9 @@ export async function handleMcp(
 				? parse(input.amount, currency)
 				: records.reduce((acc, r) => acc + r.amount, 0)
 			if (!records.length && !input.amount) {
-				throw new Error(`Nothing is open between ${from.name} and ${to.name}`)
+				throw new Error(
+					`Nothing is open between ${from.name} and ${to.name}${ifDisputed(ledger)}`,
+				)
 			}
 			if (amount <= 0) {
 				throw new Error(
@@ -614,7 +619,8 @@ export async function handleMcp(
 
 			const id = crypto.randomUUID()
 			await saveSettlement(db, callerOf(ledger), ledger, id, data)
-			return text(`Added on ${date}: ${settlementLine(ledger, { ...data, id })}`)
+			const receipt = to.id === ledger.me ? "confirmed" : "unconfirmed"
+			return text(`Added on ${date}: ${settlementLine(ledger, { ...data, id, receipt })}`)
 		},
 	)
 
@@ -643,7 +649,32 @@ export async function handleMcp(
 				date: input.date ?? settlement.date,
 			})
 			await saveSettlement(db, callerOf(ledger), ledger, input.id, data)
-			return text(`Saved ${settlementLine(ledger, { ...data, id: input.id })}`)
+			return text(`Saved ${settlementLine(ledger, { ...settlement, ...data })}`)
+		},
+	)
+
+	server.registerTool(
+		"confirm_settlement",
+		{
+			title: "Confirm settlement",
+			description:
+				"Saves whether a settlement to the user arrived. If it didn't, it stops counting and is owed again. " +
+				"Once confirmed, that can't be taken back. Only call this when the user says which, never guess.",
+			inputSchema: {
+				ledger: ledgerName,
+				id: z.uuid().describe("From get_ledger"),
+				arrived: z.boolean().describe("Whether the user got the money"),
+			},
+			annotations: { destructiveHint: true, idempotentHint: true },
+		},
+		async ({ ledger: ledgerId, id, arrived }) => {
+			const ledger = await loadToChange(ledgerId)
+			const settlement = ledger.settlements.find(s => s.id === id)
+			if (!settlement) throw new Error("No settlement with that id in this ledger")
+
+			const receipt = arrived ? "confirmed" : "disputed"
+			await saveReceipt(db, callerOf(ledger), ledger.id, id, { receipt })
+			return text(`Saved ${settlementLine(ledger, { ...settlement, receipt })}`)
 		},
 	)
 
@@ -654,6 +685,7 @@ export async function handleMcp(
 			description:
 				"Deletes a record for everyone in the ledger, which can't be undone. " +
 				"Only the person who paid a settlement can delete it, so for anyone else this asks them to approve it in the app. " +
+				"If its receiver said it didn't arrive, they can delete it too. " +
 				"Check with the user which entry they mean first.",
 			inputSchema: { ledger: ledgerName, id: z.uuid().describe("From get_ledger") },
 			annotations: { destructiveHint: true, idempotentHint: false },
@@ -663,7 +695,10 @@ export async function handleMcp(
 
 			const settlement = ledger.settlements.find(t => t.id === id)
 			if (settlement) {
-				if (settlement.from_id === ledger.me) {
+				if (
+					settlement.from_id === ledger.me ||
+					(settlement.receipt === "disputed" && settlement.to_id === ledger.me)
+				) {
 					await deleteEntry(db, callerOf(ledger), "settlements", ledger.id, id)
 					return text(`Removed ${settlementLine(ledger, settlement)}`)
 				}
@@ -731,11 +766,24 @@ export async function handleMcp(
 			const name = nameOf(ledger)
 			const money = (value: number) => formatMoney(value, ledger.currency)
 			const pairs = openPairs(ledger)
-			const fewest = settle(balancesOf(ledger))
-			if (!fewest.length) return text("Everyone is settled up.")
+			const disputed = ledger.settlements.filter(s => s.receipt === "disputed")
+			const disputedLines = disputed.length
+				? [
+						"Didn't arrive, so still owed. Left out of the lists below until removed:",
+						...disputed.map(s => `- ${settlementLine(ledger, s)}`),
+					]
+				: []
+			const fewest = settle(balancesOf(withDisputed(ledger)))
+			if (!fewest.length) {
+				return text(
+					...disputedLines,
+					disputed.length ? "Nothing else to settle." : "Everyone is settled up.",
+				)
+			}
 
 			return text(
 				...(ledger.me ? [youAre(ledger)] : []),
+				...disputedLines,
 				...(pairs.length ? ["By record:"] : []),
 				...pairs.map(
 					p =>
@@ -796,7 +844,10 @@ function finder(ledger: Opened) {
 /** An identical entry added moments ago, which is most likely the same call sent again. */
 function recentTwin<T extends LedgerRecord | Settlement>(
 	entries: T[],
-	input: Omit<T, "id" | "created_at" | "removal_requested_at" | "removal_requested_by">,
+	input: Omit<
+		T,
+		"id" | "created_at" | "receipt" | "removal_requested_at" | "removal_requested_by"
+	>,
 ) {
 	const key = (entry: Partial<LedgerRecord & Settlement>) =>
 		JSON.stringify([
@@ -839,15 +890,29 @@ function recordLine(ledger: Ledger, record: LedgerRecord) {
 const coversRecord = (settlement: Settlement, recordId: string) =>
 	settlement.records.some(r => r.record_id === recordId)
 
-function settlementLine(ledger: Ledger, settlement: SettlementInput & { id: string }) {
+/** Explains why something still owed isn't open. */
+const ifDisputed = (ledger: Ledger) =>
+	ledger.settlements.some(s => s.receipt === "disputed")
+		? ". If a settlement for it didn't arrive, remove that one first"
+		: ""
+
+function settlementLine(
+	ledger: Ledger,
+	settlement: SettlementInput & Pick<Settlement, "id" | "receipt">,
+) {
 	const name = nameOf(ledger)
 	const covers = settlement.records
 		.map(
 			r => `${recordOf(ledger, r.record_id).title} ${formatMoney(r.amount, ledger.currency)}`,
 		)
 		.join(", ")
+	const receipt = {
+		unconfirmed: `, not yet confirmed by ${name(settlement.to_id)}`,
+		confirmed: "",
+		disputed: `, which ${name(settlement.to_id)} didn't get, so it doesn't count`,
+	}[settlement.receipt]
 
-	return `${settlement.icon} ${settlement.title}: ${name(settlement.from_id)} paid ${name(settlement.to_id)} ${moneyOf(ledger, settlement)}${covers && `, settling ${covers}`} (settlement ${settlement.id})`
+	return `${settlement.icon} ${settlement.title}: ${name(settlement.from_id)} paid ${name(settlement.to_id)} ${moneyOf(ledger, settlement)}${covers && `, settling ${covers}`}${receipt} (settlement ${settlement.id})`
 }
 
 /** Foreign amounts also show what they came to, so a wrong rate is easy to spot. */

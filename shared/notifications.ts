@@ -1,6 +1,6 @@
 import { sharesOf } from "./ledger"
 import { formatMoney } from "./money"
-import type { Ledger, LedgerRecord, Settlement, SettlementInput } from "./schemas"
+import type { Ledger, LedgerRecord, ReceiptInput, Settlement, SettlementInput } from "./schemas"
 
 type People = Pick<Ledger, "people">
 
@@ -36,6 +36,19 @@ export function addedSettlementText(ledger: People, actor: string, settlement: S
 	return actor === from
 		? `${from} paid ${to} ${money(settlement)}${covers}`
 		: `${actor} marked ${money(settlement)} from ${from} to ${to} as paid${covers}`
+}
+
+/** What to tell friends when the person who received a settlement says whether it arrived. */
+export function receiptText(
+	ledger: People,
+	actor: string,
+	settlement: SettlementInput,
+	{ receipt }: ReceiptInput,
+) {
+	const what = `${names(ledger, settlement).from}'s ${money(settlement)} settlement`
+	return receipt === "confirmed"
+		? `${actor} got ${what}`
+		: `${actor} didn't get ${what}, so it no longer counts`
 }
 
 /** What to tell friends when someone asks to remove a settlement, or that request is dropped. */

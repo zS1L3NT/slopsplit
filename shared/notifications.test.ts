@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest"
-import { addedSettlementText, deletedText, removalText, savedRecordText } from "./notifications"
+import {
+	addedSettlementText,
+	deletedText,
+	receiptText,
+	removalText,
+	savedRecordText,
+} from "./notifications"
 import type { LedgerRecord, Settlement } from "./schemas"
 
 const ledger = {
@@ -40,6 +46,7 @@ const settlement: Settlement = {
 	from_id: "b",
 	to_id: "a",
 	records: [{ record_id: "r1", amount: 30000 }],
+	receipt: "confirmed",
 	removal_requested_at: null,
 	removal_requested_by: null,
 }
@@ -84,6 +91,15 @@ describe("settlements", () => {
 		)
 		expect(addedSettlementText(ledger, "Ann", { ...settlement, records: [] })).toBe(
 			"Ann marked ₩30,000 from Ben to Ann as paid",
+		)
+	})
+
+	test("says whether it arrived", () => {
+		expect(receiptText(ledger, "Ann", settlement, { receipt: "confirmed" })).toBe(
+			"Ann got Ben's ₩30,000 settlement",
+		)
+		expect(receiptText(ledger, "Ann", settlement, { receipt: "disputed" })).toBe(
+			"Ann didn't get Ben's ₩30,000 settlement, so it no longer counts",
 		)
 	})
 

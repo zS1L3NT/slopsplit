@@ -17,6 +17,17 @@ export function inLedgerCurrency(ledger: Ledger, entry: LedgerRecord | Settlemen
 	return convert(entry.amount, entry.currency, ledger.currency, entry.rate)
 }
 
+/** A settlement counts unless the person who should have received it says that they didn't. */
+const countedOf = (ledger: Ledger) => ledger.settlements.filter(s => s.receipt !== "disputed")
+
+/** The ledger as if every disputed settlement had arrived, so that nothing is settled twice. */
+export function withDisputed(ledger: Ledger): Ledger {
+	return {
+		...ledger,
+		settlements: ledger.settlements.map(s => ({ ...s, receipt: "confirmed" })),
+	}
+}
+
 /** What each person's part of a record comes to, out of `total`. */
 export function sharesOf(
 	ledger: Pick<Ledger, "people">,
@@ -47,7 +58,7 @@ export function balancesOf(ledger: Ledger): Amounts {
 		}
 	}
 
-	for (const settlement of ledger.settlements) {
+	for (const settlement of countedOf(ledger)) {
 		const total = inLedgerCurrency(ledger, settlement)
 		balances[settlement.from_id]! += total
 		balances[settlement.to_id]! -= total
@@ -62,7 +73,7 @@ export function outstandingOf(ledger: Ledger, record: LedgerRecord): Amounts {
 	delete outstanding[record.payer_id]
 
 	const sign = record.type === "expense" ? 1 : -1
-	for (const settlement of ledger.settlements) {
+	for (const settlement of countedOf(ledger)) {
 		const part = settlement.records.find(r => r.record_id === record.id)
 		if (!part) continue
 		if (settlement.to_id === record.payer_id && settlement.from_id in outstanding) {
@@ -83,7 +94,7 @@ export function outstandingOf(ledger: Ledger, record: LedgerRecord): Amounts {
 export function settledAt(ledger: Ledger): Amounts {
 	const settled: Amounts = {}
 	const balances: Amounts = Object.fromEntries(ledger.people.map(p => [p.id, 0]))
-	const entries = [...ledger.records, ...ledger.settlements].sort(
+	const entries = [...ledger.records, ...countedOf(ledger)].sort(
 		(a, b) => a.created_at - b.created_at,
 	)
 
@@ -168,8 +179,10 @@ export function settle(balances: Amounts) {
 /**
  * The records still open between two people, and what `fromId` owes `toId` on each.
  * Negative where `toId` owes `fromId`, so that one settlement can take it off the total.
+ * What a disputed settlement covers isn't open, because it still counts if it turns up.
  */
-export function openBetween(ledger: Ledger, fromId: string, toId: string) {
+export function openBetween(current: Ledger, fromId: string, toId: string) {
+	const ledger = withDisputed(current)
 	const settled = settledAt(ledger)
 	const allSettled = Object.values(balancesOf(ledger)).every(b => b === 0)
 
