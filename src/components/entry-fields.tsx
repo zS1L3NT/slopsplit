@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { queryOptions, useQuery } from "@tanstack/react-query"
 import { ImagePlus, X } from "lucide-react"
 import { type ReactNode, useState } from "react"
 import { toast } from "sonner"
@@ -6,9 +6,10 @@ import { CurrencySelect } from "@/components/currency-select"
 import { EmojiPicker } from "@/components/emoji-picker"
 import { Group } from "@/components/page"
 import { Button } from "@/components/ui/button"
-import { imageUrl, uploadImage } from "@/lib/api"
+import { imageUrl, queryClient, uploadImage } from "@/lib/api"
 import { toDate, toTime } from "@/lib/dates"
 import { compressImage } from "@/lib/images"
+import { useEdits } from "@/lib/use-edits"
 import { cn } from "@/lib/utils"
 import { CURRENCIES, type Currency, convert, formatMoney, parseDecimal } from "~/money"
 import { fetchRate } from "~/rates"
@@ -33,53 +34,63 @@ function formatInputAmount(amount: number, currency: Currency) {
 	}).format(amount / 10 ** decimals)
 }
 
-/** The state that records and transfers share. */
+/** The state that records and transfers share. Whatever isn't edited follows the saved entry. */
 export function useEntry(
 	ledger: Ledger,
 	entry: LedgerRecord | Transfer | undefined,
 	defaults: { title: string; icon: string; amount?: string; fallbackTitle?: string },
 ) {
-	const [draft, setDraft] = useState(() => ({
+	const [now] = useState(() => new Date())
+	const saved = {
 		title: entry?.title ?? defaults.title,
 		icon: entry?.icon ?? defaults.icon,
 		amount: entry ? formatInputAmount(entry.amount, entry.currency) : (defaults.amount ?? ""),
 		currency: entry?.currency ?? ledger.currency,
 		// Blank means today's looked up rate
 		rate: entry && entry.currency !== ledger.currency ? `${entry.rate}` : "",
-		date: entry?.date ?? toDate(new Date()),
-		time: entry ? (entry.time ?? "") : toTime(new Date()),
+		date: entry?.date ?? toDate(now),
+		time: entry ? (entry.time ?? "") : toTime(now),
 		timeEdited: !!entry,
 		image: (entry?.image_id ? { id: entry.image_id } : null) as {
 			id: string
 			data?: string
 		} | null,
-	}))
+	}
+	const [draft, update] = useEdits(saved)
 
 	const isForeign = draft.currency !== ledger.currency
-	const lookup = useQuery({
+	const rateQuery = queryOptions({
 		queryKey: ["rate", draft.currency, ledger.currency, draft.date],
 		queryFn: () => fetchRate(draft.currency, ledger.currency, draft.date),
-		enabled: isForeign && !!draft.date,
 		staleTime: Number.POSITIVE_INFINITY,
 	})
+	const lookup = useQuery({ ...rateQuery, enabled: isForeign && !!draft.date })
 
 	const amount = parseDecimal(draft.amount, CURRENCIES[draft.currency])
 	const hasManualRate = draft.rate.trim().length > 0
 	const manualRate = hasManualRate ? parseRate(draft.rate) : null
-	const rate = isForeign ? (hasManualRate ? manualRate : (lookup.data ?? null)) : 1
+	const shownRate = isForeign ? (hasManualRate ? manualRate : (lookup.data ?? null)) : 1
 
 	return {
 		ledger,
 		draft,
 		lookup,
 		amount,
-		rate,
+		rate: shownRate,
 		hasManualRate,
 		invalidRate: isForeign && hasManualRate && !manualRate,
 		isForeign,
-		update: (changes: Partial<typeof draft>) => setDraft(prev => ({ ...prev, ...changes })),
+		update,
+		/** Going back to the saved currency brings its saved rate back too. */
+		changeCurrency: (next: Currency) =>
+			update({ currency: next, rate: next === saved.currency ? saved.rate : "" }),
+		/** The rate, once a lookup that's still running is done. */
+		loadRate: async () =>
+			isForeign && !hasManualRate && draft.date
+				? queryClient.ensureQueryData(rateQuery)
+				: shownRate,
 		/** Validates values before optional photo upload. Throws a message to show. */
-		validate: () => {
+		validate: (rate: number | null = shownRate) => {
 			if (!amount)
 				throw new Error(draft.amount.trim() ? "Check the amount" : "Enter an amount")
 			if (isForeign && hasManualRate && !manualRate) {
@@ -99,30 +110,9 @@ export function useEntry(
 				image_id: draft.image?.id ?? null,
 			}
 		},
-		/** Uploads a newly attached photo if present, then returns validated entry values. */
+		/** Uploads a newly attached photo if present. */
 		submit: async () => {
-			const values = (() => {
-				if (!amount) {
-					throw new Error(draft.amount.trim() ? "Check the amount" : "Enter an amount")
-				}
-				if (isForeign && hasManualRate && !manualRate) {
-					throw new Error("Enter a valid exchange rate")
-				}
-				if (!rate) throw new Error("Enter an exchange rate")
-				if (!draft.date) throw new Error("Pick a date")
-				return {
-					title: draft.title.trim() || defaults.fallbackTitle || "",
-					icon: draft.icon,
-					amount,
-					currency: draft.currency,
-					rate,
-					date: draft.date,
-					time: draft.time || null,
-					image_id: draft.image?.id ?? null,
-				}
-			})()
 			if (draft.image?.data) await uploadImage(ledger.id, draft.image.id, draft.image.data)
-			return values
 		},
 	}
 }
@@ -170,7 +160,7 @@ export function EntryFields({
 				/>
 				<CurrencySelect
 					value={draft.currency}
-					onChange={(currency: Currency) => update({ currency, rate: "" })}
+					onChange={entry.changeCurrency}
 					first={ledger.currency}
 					size="sm"
 					className="font-code"

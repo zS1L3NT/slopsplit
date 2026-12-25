@@ -1,5 +1,6 @@
 import { HTTPException } from "hono/http-exception"
 import { deletedText, savedRecordText, savedTransferText } from "~/notifications"
+import { sameRecord } from "~/record-edits"
 import type { Ledger, LedgerRecord, RecordInput, Transfer, TransferInput } from "~/schemas"
 import { type Caller, notify } from "./notifications"
 
@@ -36,21 +37,46 @@ export async function loadLedger(
 	}
 }
 
+/**
+ * Adds or changes a record. `expected` is the stored copy that the change was made from, or null for
+ * a new record. Anything else being stored means someone changed it since, and saving over that
+ * would undo their change without anyone seeing it.
+ */
 export async function saveRecord(
 	db: D1Database,
 	caller: Caller,
 	ledgerId: string,
 	id: string,
 	input: RecordInput,
+	expected: RecordInput | null,
 ) {
 	const { splits, ...record } = input
 
 	await checkNotElsewhere(db, ledgerId, "records", id)
 	await checkBelongs(db, ledgerId, "people", [record.payer_id, ...splits.map(s => s.person_id)])
 	await checkBelongs(db, ledgerId, "images", [record.image_id])
-	const before = await findRecord(db, ledgerId, id)
 
-	await db.batch([
+	// Read before the record, so that a change between the two fails the write below
+	const version = await db
+		.prepare("SELECT version FROM ledgers WHERE id = ?")
+		.bind(ledgerId)
+		.first<number>("version")
+	const before = await findRecord(db, ledgerId, id)
+	// An earlier try was saved, but its reply got lost
+	if (sameRecord(before, input)) return
+	if (!sameRecord(before, expected)) {
+		throw new HTTPException(409, {
+			message: "Someone changed this record, reload and try again",
+		})
+	}
+
+	const writes = [
+		// `version` can't be null, so this cancels the whole batch if anything was written meanwhile
+		db
+			.prepare(
+				"UPDATE ledgers SET version = CASE version WHEN ? THEN version + 1 END WHERE id = ?",
+			)
+			.bind(version, ledgerId),
 		deleteImage(db, "records", ledgerId, id, record.image_id),
 		upsert(db, "records", { id, ledger_id: ledgerId, ...record, created_at: Date.now() }),
 		db.prepare("DELETE FROM record_splits WHERE record_id = ?").bind(id),
@@ -59,8 +85,14 @@ export async function saveRecord(
 				.prepare("INSERT INTO record_splits (record_id, person_id, value) VALUES (?, ?, ?)")
 				.bind(id, split.person_id, split.value),
 		),
-		bumpVersion(db, ledgerId),
-	])
+	]
+	try {
+		await db.batch(writes)
+	} catch (error) {
+		if (!(error as Error).message.includes("ledgers.version")) throw error
+		// Often it was another entry that changed, so this looks at the record again
+		return saveRecord(db, caller, ledgerId, id, input, expected)
+	}
 	notify(db, caller, ledgerId, { path: `/records/${id}`, tag: id }, (ledger, actor) =>
 		savedRecordText(ledger, actor, before, { ...input, id, created_at: 0 }),
 	)

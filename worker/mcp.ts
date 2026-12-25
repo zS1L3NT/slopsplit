@@ -20,6 +20,7 @@ import {
 	toDecimalText,
 } from "~/money"
 import { fetchRate } from "~/rates"
+import { needsReview, shareChanges } from "~/record-edits"
 import {
 	type Ledger,
 	type LedgerRecord,
@@ -413,7 +414,7 @@ export async function handleMcp(
 			if (twin) return text(alreadyAdded(recordLine(ledger, twin)))
 
 			const id = crypto.randomUUID()
-			await saveRecord(db, callerOf(ledger), ledger.id, id, data)
+			await saveRecord(db, callerOf(ledger), ledger.id, id, data, null)
 			return text(
 				`Added on ${data.date}: ${recordLine(ledger, { ...data, id, created_at: 0 })}`,
 			)
@@ -431,6 +432,12 @@ export async function handleMcp(
 				ledger: ledgerName,
 				id: z.uuid().describe("From get_ledger"),
 				...z.object(recordFields).partial().shape,
+				confirmed: z
+					.boolean()
+					.optional()
+					.describe(
+						"Only after the user agreed to the changed shares that an earlier try listed",
+					),
 			},
 			annotations: { destructiveHint: true, idempotentHint: true },
 		},
@@ -470,7 +477,25 @@ export async function handleMcp(
 					: record.splits,
 			})
 
-			await saveRecord(db, callerOf(ledger), ledger.id, id, data)
+			const changes = shareChanges(ledger, { ...record, id, created_at }, data)
+			if (needsReview(changes) && !input.confirmed) {
+				const name = nameOf(ledger)
+				const money = (value: number | null) =>
+					value === null ? "not in it" : formatMoney(value, ledger.currency)
+				throw new Error(
+					[
+						"Not saved yet, because this takes someone out of the split or changes a share that's already settled:",
+						...changes.map(
+							c =>
+								`- ${name(c.person_id)}: ${money(c.before)} → ${money(c.after)}` +
+								(c.paid || c.isClosed ? ", already settled" : ""),
+						),
+						"Check this with the user, then try again with confirmed set to true.",
+					].join("\n"),
+				)
+			}
+
+			await saveRecord(db, callerOf(ledger), ledger.id, id, data, record)
 			return text(`Saved ${recordLine(ledger, { ...data, id, created_at })}`)
 		},
 	)

@@ -2,6 +2,7 @@ import { QueryClient, queryOptions } from "@tanstack/react-query"
 import type {
 	Ledger,
 	LedgerInput,
+	LedgerRecord,
 	LedgerSummary,
 	NewLedgerInput,
 	PushSubscriptionInput,
@@ -78,9 +79,39 @@ export async function saveLedger(id: string, input: LedgerInput) {
 	await queryClient.invalidateQueries(ledgersQuery)
 }
 
-export async function saveRecord(ledgerId: string, id: string, input: RecordInput) {
-	await request("PUT", `/ledgers/${ledgerId}/records/${id}`, JSON.stringify(input))
-	await queryClient.invalidateQueries(ledgerQuery(ledgerId))
+/** The ledger as it's stored right now, never a poll that started earlier. */
+export async function latestLedger(id: string) {
+	await queryClient.cancelQueries(ledgerQuery(id))
+	const ledger = await queryClient.fetchQuery({
+		...ledgerQuery(id),
+		networkMode: "always",
+		retry: false,
+	})
+	if (!ledger) throw new Error("This ledger needs its password")
+	return ledger
+}
+
+/** `expected` is the stored record this changes. The server refuses if it's a different one by now. */
+export async function saveRecord(
+	ledgerId: string,
+	id: string,
+	input: RecordInput,
+	expected: LedgerRecord | null,
+) {
+	await request(
+		"PUT",
+		`/ledgers/${ledgerId}/records/${id}`,
+		JSON.stringify({ ...input, expected }),
+	)
+
+	// Shown right away, so that a slow or failed reload doesn't make it look like nothing was saved
+	const saved = { ...input, id, created_at: expected?.created_at ?? Date.now() }
+	queryClient.setQueryData(
+		ledgerQuery(ledgerId).queryKey,
+		ledger =>
+			ledger && { ...ledger, records: [...ledger.records.filter(r => r.id !== id), saved] },
+	)
+	void queryClient.invalidateQueries(ledgerQuery(ledgerId))
 }
 
 export async function saveTransfer(ledgerId: string, id: string, input: TransferInput) {
