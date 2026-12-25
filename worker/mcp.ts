@@ -613,8 +613,7 @@ export async function handleMcp(
 			if (twin) return text(alreadyAdded(settlementLine(ledger, twin)))
 
 			const id = crypto.randomUUID()
-			// An assistant can't attach a screenshot, so people add one in the app
-			await saveSettlement(db, callerOf(ledger), ledger, id, data, { needsPhoto: false })
+			await saveSettlement(db, callerOf(ledger), ledger, id, data)
 			return text(`Added on ${date}: ${settlementLine(ledger, { ...data, id })}`)
 		},
 	)
@@ -643,9 +642,7 @@ export async function handleMcp(
 				title: input.title ?? settlement.title,
 				date: input.date ?? settlement.date,
 			})
-			await saveSettlement(db, callerOf(ledger), ledger, input.id, data, {
-				needsPhoto: false,
-			})
+			await saveSettlement(db, callerOf(ledger), ledger, input.id, data)
 			return text(`Saved ${settlementLine(ledger, { ...data, id: input.id })}`)
 		},
 	)

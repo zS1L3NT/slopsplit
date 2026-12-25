@@ -110,7 +110,6 @@ function NewSettlement() {
 			if (!toId) throw new Error("Pick who received it")
 			if (isWrong) throw new Error(status)
 			const base = entry.validate()
-			if (!base.image_id) throw new Error("Attach a screenshot of the settlement")
 
 			const { data, error } = settlementInput.safeParse({
 				...base,
@@ -138,7 +137,6 @@ function NewSettlement() {
 				<EntryFields
 					entry={entry}
 					placeholder="Note (e.g. PayNow, cash)"
-					photoLabel="Add screenshot (required)"
 					titleRequired={false}
 					details={
 						<>
@@ -276,9 +274,6 @@ function EditSettlement({ settlement }: { settlement: Settlement }) {
 	const save = useMutation({
 		mutationFn: async () => {
 			const { title, icon, date, time, image_id } = entry.validate()
-			if (settlement.image_id && !image_id) {
-				throw new Error("Attach a screenshot of the settlement")
-			}
 
 			const { data, error } = settlementInput.safeParse({
 				...settlement,
@@ -308,7 +303,6 @@ function EditSettlement({ settlement }: { settlement: Settlement }) {
 				<EntryFields
 					entry={entry}
 					placeholder="Note (e.g. PayNow, cash)"
-					photoLabel="Add screenshot"
 					titleRequired={false}
 				>
 					<p className="font-detail px-0.5 text-sm text-muted-foreground">

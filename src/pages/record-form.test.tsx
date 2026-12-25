@@ -369,7 +369,7 @@ describe("taking someone out of a split", () => {
 
 	test("says so when they already settled, and leaves their settlement alone", async () => {
 		await store(five)
-		settleShare("Eve", 10000)
+		await settleShare("Eve", 10000)
 		await openForm()
 		await act(async () => checkbox("Eve").click())
 		await press("Save")
@@ -388,7 +388,7 @@ describe("taking someone out of a split", () => {
 
 	test("a settled share that changes size is shown too, but a new title isn't", async () => {
 		await store(five)
-		settleShare("Eve", 10000)
+		await settleShare("Eve", 10000)
 		await openForm()
 		await type("Amount", "60000")
 		await press("Save")
@@ -461,18 +461,21 @@ async function store(input: RecordInput) {
 	expect((await put(input, (await stored()) ?? null)).ok).toBe(true)
 }
 
-/** Straight into the database, because the app wants a screenshot with every settlement. */
-function settleShare(name: string, amount: number) {
-	const id = crypto.randomUUID()
-	db.prepare(
-		`INSERT INTO settlements
-			(id, ledger_id, title, icon, amount, currency, rate, date, from_id, to_id, created_at)
-		VALUES (?, ?, 'Cash', '💸', ?, 'KRW', 1, '2026-12-26', ?, ?, 1)`,
-	).all(id, LEDGER, amount, idOf(name), idOf("Ann"))
-	db.prepare(
-		"INSERT INTO settlement_records (settlement_id, record_id, amount) VALUES (?, ?, ?)",
-	).all(id, RECORD, amount)
-	db.prepare("UPDATE ledgers SET version = version + 1").all()
+async function settleShare(name: string, amount: number) {
+	const reply = await api("PUT", `/ledgers/${LEDGER}/settlements/${crypto.randomUUID()}`, {
+		title: "Cash",
+		icon: "💸",
+		amount,
+		currency: "KRW",
+		rate: 1,
+		date: "2026-12-26",
+		time: null,
+		from_id: idOf(name),
+		to_id: idOf("Ann"),
+		records: [{ record_id: RECORD, amount }],
+		image_id: null,
+	})
+	expect(reply.ok).toBe(true)
 }
 
 async function savePeople(list: typeof people) {

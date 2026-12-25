@@ -250,9 +250,7 @@ app.put(`${LEDGER}/records/:id{[0-9a-f-]{36}}`, async c => {
 
 app.put(`${LEDGER}/settlements/:id{[0-9a-f-]{36}}`, async c => {
 	const input = settlementInput.parse(await c.req.json())
-	await saveSettlement(c.env.DB, callerOf(c), c.get("ledger"), c.req.param("id"), input, {
-		needsPhoto: true,
-	})
+	await saveSettlement(c.env.DB, callerOf(c), c.get("ledger"), c.req.param("id"), input)
 	return c.body(null, 204)
 })
 

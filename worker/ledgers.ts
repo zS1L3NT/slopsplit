@@ -117,7 +117,6 @@ export async function saveSettlement(
 	{ id: ledgerId, ...ledger }: Pick<Ledger, "id" | "title" | "icon" | "currency">,
 	id: string,
 	input: SettlementInput,
-	{ needsPhoto }: { needsPhoto: boolean },
 ) {
 	const { records, ...settlement } = input
 
@@ -133,9 +132,6 @@ export async function saveSettlement(
 
 	const current = await loadLedger(db, { id: ledgerId, ...ledger })
 	const before = current.settlements.find(s => s.id === id)
-	if (needsPhoto && !settlement.image_id && (!before || before.image_id)) {
-		throw new HTTPException(400, { message: "Attach a screenshot of the settlement" })
-	}
 	if (before && moneyOf(before) !== moneyOf(input)) {
 		throw new HTTPException(409, {
 			message: "A settlement's money can't be changed, so remove it and add it again",

@@ -130,7 +130,6 @@ export function EntryFields({
 	children,
 	placeholder = "What was it for?",
 	titleRequired = true,
-	photoLabel = "Add photo",
 }: {
 	entry: Entry
 	/** Extra rows rendered inside the main details card (e.g. Paid by, From/To). */
@@ -139,7 +138,6 @@ export function EntryFields({
 	children?: ReactNode
 	placeholder?: string
 	titleRequired?: boolean
-	photoLabel?: string
 }) {
 	const {
 		ledger,
@@ -290,7 +288,7 @@ export function EntryFields({
 					</div>
 				</div>
 
-				{!draft.image && <AddPhotoRow entry={entry} label={photoLabel} />}
+				{!draft.image && <AddPhotoRow entry={entry} />}
 			</Group>
 
 			{draft.image && (
@@ -322,13 +320,13 @@ export function EntryFields({
 	)
 }
 
-function AddPhotoRow({ entry: { update }, label }: { entry: Entry; label: string }) {
+function AddPhotoRow({ entry: { update } }: { entry: Entry }) {
 	const [compressing, setCompressing] = useState(false)
 
 	return (
 		<label className="font-detail relative flex min-h-13 cursor-pointer items-center gap-3 px-4 text-sm text-muted-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary has-focus-visible:bg-secondary">
 			<ImagePlus className="size-4 shrink-0" />
-			{compressing ? "Preparing photo…" : label}
+			{compressing ? "Preparing photo…" : "Add photo"}
 			<input
 				type="file"
 				accept="image/*"
