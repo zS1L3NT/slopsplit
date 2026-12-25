@@ -35,7 +35,11 @@ import { addToKeyring, deleteEntry, loadLedger, saveRecord, saveTransfer } from 
 import type { Caller } from "./notifications"
 
 type Summary = Pick<Ledger, "id" | "title" | "icon" | "currency">
+/** `me` is the person behind the connection, or null until they say. */
+type Opened = Ledger & { me: string | null }
 type Unlock = (ledgerId: string, password: string) => Promise<Summary & { access_key: string }>
+
+const REPEAT_MINUTES = 10
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
 
@@ -46,7 +50,9 @@ const ledgerName = z
 		"The ledger's title or id, as list_ledgers shows. Can be left out when there is only one",
 	)
 
-const person = z.string().describe("A person's name, as get_ledger lists them")
+const person = z
+	.string()
+	.describe('A person\'s name, as get_ledger lists them, or "me" for the user')
 const entryFields = {
 	title: z.string(),
 	amount: z.string().describe('In normal units as typed, like "12.50" or "30000"'),
@@ -58,7 +64,9 @@ const entryFields = {
 			"How much one unit of `currency` is worth in the ledger's currency. " +
 				"Leave out to look it up, unless the user gives one",
 		),
-	date: z.iso.date().describe("YYYY-MM-DD"),
+	date: z.iso
+		.date()
+		.describe("YYYY-MM-DD. For today, use the date where the user is, not the UTC date"),
 }
 const recordFields = {
 	...entryFields,
@@ -87,6 +95,11 @@ const transferFields = {
 	record_id: z.uuid().describe("The record this pays for"),
 }
 
+const repeat = z
+	.boolean()
+	.default(false)
+	.describe("Only true when the user confirms they want a second, identical entry")
+
 type SplitBetween = z.infer<typeof recordFields.split_between>
 
 /** Answers one MCP request with a fresh server, so nothing is kept between requests. */
@@ -100,45 +113,68 @@ export async function handleMcp(
 		{ name: "slopsplit", version: "1.0.0" },
 		{
 			instructions:
-				"Splits shared costs between friends, in ledgers. Call list_ledgers first, then get_ledger to learn who is in one.",
+				"Splits shared costs between friends, in ledgers. Call list_ledgers first, then get_ledger to learn who is in one. " +
+				"The user is one person in each ledger. If they haven't said who, ask them and call choose_person, never guess.",
 		},
 	)
-	// Nobody says who is behind a connection, so its changes notify everyone
-	const caller: Caller = {
+	const callerOf = (ledger: Opened): Caller => ({
 		origin: new URL(request.url).origin,
-		personId: null,
+		personId: ledger.me,
 		fallbackName: "An assistant",
-	}
+	})
 
 	// Only rows whose key still matches, so a changed password drops the ledger
 	const ledgers = async () =>
 		(
 			await db
 				.prepare(
-					`SELECT ledgers.id, title, icon, currency FROM keyring_ledgers
+					`SELECT ledgers.id, title, icon, currency, person_id FROM keyring_ledgers
 					JOIN ledgers ON ledgers.id = ledger_id AND ledgers.access_key = keyring_ledgers.access_key
 					WHERE keyring_id = ? ORDER BY keyring_ledgers.created_at`,
 				)
 				.bind(keyringId)
-				.all<Summary>()
+				.all<Summary & { person_id: string | null }>()
 		).results
 
-	const load = async (name?: string) => {
+	const load = async (name?: string): Promise<Opened> => {
 		const all = await ledgers()
 		const list = all.map(l => `${l.icon} ${l.title}`).join(", ")
 		if (!all.length) {
 			throw new Error("No ledgers yet. Add one with add_ledger")
 		}
 
-		const match = name
-			? all.find(l => l.id === name.trim() || same(l.title, name))
-			: all.length === 1 && all[0]
-		if (!match) {
+		const matches = name
+			? all.filter(l => l.id === name.trim().toLowerCase() || same(l.title, name))
+			: all
+		if (!matches.length) throw new Error(`No ledger called "${name}". Ledgers: ${list}`)
+		if (matches.length > 1) {
 			throw new Error(
-				name ? `No ledger called "${name}". Ledgers: ${list}` : `Say which ledger: ${list}`,
+				name
+					? `More than one ledger is called "${name}", so ask the user which and pass its id: ${matches.map(l => l.id).join(", ")}`
+					: `Say which ledger: ${list}`,
 			)
 		}
-		return loadLedger(db, match)
+
+		const { person_id, ...ledger } = matches[0]!
+		return { ...(await loadLedger(db, ledger)), me: person_id }
+	}
+
+	/** For changes, which go out to everyone else under this person's name. */
+	const loadToChange = async (name?: string) => {
+		const ledger = await load(name)
+		if (!ledger.me) throw new Error(askWho(ledger))
+		return ledger
+	}
+
+	const choosePerson = async (ledger: Opened, name: string): Promise<Opened> => {
+		const { id } = finder(ledger)(name)
+		await db
+			.prepare(
+				"UPDATE keyring_ledgers SET person_id = ? WHERE keyring_id = ? AND ledger_id = ?",
+			)
+			.bind(id, keyringId, ledger.id)
+			.run()
+		return { ...ledger, me: id }
 	}
 
 	server.registerTool(
@@ -168,17 +204,44 @@ export async function handleMcp(
 			inputSchema: {
 				link: z.string().describe("The ledger's link, or just its id"),
 				password: z.string().describe("The ledger's password"),
+				person: z
+					.string()
+					.optional()
+					.describe(
+						"Which person in the ledger the user is. Leave out unless they said, to see the names",
+					),
 			},
 			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
 		},
-		async ({ link, password }) => {
+		async ({ link, password, person: name }) => {
 			const ledgerId = link.toLowerCase().match(UUID)?.[0]
 			if (!ledgerId) throw new Error("That isn't a ledger link or id")
 
-			const ledger = await unlock(ledgerId, password)
-			await addToKeyring(db, keyringId, ledger.id, ledger.access_key).run()
-			return text(`Added ${ledger.icon} ${ledger.title} (${ledger.currency})`)
+			const { access_key } = await unlock(ledgerId, password)
+			await addToKeyring(db, keyringId, ledgerId, access_key).run()
+
+			const ledger = await load(ledgerId)
+			const added = `Added ${ledger.icon} ${ledger.title} (${ledger.currency})`
+			if (!name) return text(added, ledger.me ? youAre(ledger) : askWho(ledger))
+			return text(added, youAre(await choosePerson(ledger, name)))
 		},
+	)
+
+	server.registerTool(
+		"choose_person",
+		{
+			title: "Choose person",
+			description:
+				"Sets which person in a ledger the user is, so changes are made in their name. " +
+				"Ask the user, never guess.",
+			inputSchema: {
+				ledger: ledgerName,
+				person: z.string().describe("The user's name, as get_ledger lists it"),
+			},
+			annotations: { destructiveHint: false, idempotentHint: true },
+		},
+		async ({ ledger: ledgerId, person: name }) =>
+			text(youAre(await choosePerson(await load(ledgerId), name))),
 	)
 
 	server.registerTool(
@@ -203,32 +266,51 @@ export async function handleMcp(
 		"get_ledger",
 		{
 			title: "Get ledger",
-			description: "The ledger's people, currency and latest records and transfers.",
-			inputSchema: { ledger: ledgerName, limit: z.int().min(1).max(200).default(20) },
+			description:
+				"The ledger's people, currency, and records and transfers, newest first. " +
+				"Use search or offset to reach older ones.",
+			inputSchema: {
+				ledger: ledgerName,
+				search: z.string().optional().describe("Only entries with this in their title"),
+				limit: z.int().min(1).max(200).default(20),
+				offset: z.int().min(0).default(0).describe("How many of the newest to skip"),
+			},
 			annotations: { readOnlyHint: true },
 		},
-		async ({ ledger: ledgerId, limit }) => {
+		async ({ ledger: ledgerId, search, limit, offset }) => {
 			const ledger = await load(ledgerId)
+			const name = nameOf(ledger)
+			const wanted = search?.trim().toLowerCase() ?? ""
 
-			const entries = [
+			const found = [
 				...ledger.records.map(r => ({ ...r, line: recordLine(ledger, r) })),
 				...ledger.transfers.map(t => ({ ...t, line: transferLine(ledger, t) })),
 			]
+				.filter(e => e.title.toLowerCase().includes(wanted))
 				.toSorted(
 					(a, b) =>
 						b.date.localeCompare(a.date) ||
 						(b.time ?? "").localeCompare(a.time ?? "") ||
 						b.created_at - a.created_at,
 				)
-				.slice(0, limit)
+			const entries = found.slice(offset, offset + limit)
+			const next = offset + entries.length
 
 			return text(
 				`${ledger.icon} ${ledger.title} (${ledger.currency})`,
-				`People: ${ledger.people.map(p => p.name).join(", ")}`,
+				`People: ${ledger.people.map(p => name(p.id)).join(", ")}`,
+				ledger.me ? youAre(ledger) : askWho(ledger),
 				entries.length
-					? `Latest ${entries.length} of ${ledger.records.length + ledger.transfers.length}, newest first:`
-					: "Nothing has been added yet.",
+					? `Entries ${offset + 1} to ${next} of ${found.length}, newest first:`
+					: found.length
+						? `No more entries, there are only ${found.length}.`
+						: wanted
+							? `No entries have "${search}" in their title.`
+							: "Nothing has been added yet.",
 				...entries.map(e => `- ${e.date} ${e.line}`),
+				...(entries.length && next < found.length
+					? [`For older ones, pass offset ${next}.`]
+					: []),
 			)
 		},
 	)
@@ -291,25 +373,25 @@ export async function handleMcp(
 			title: "Add record",
 			description:
 				"Adds an expense someone paid for the group, or income someone received for it, and splits it. " +
-				"Leave split_between out to split equally between everyone, currency out for the ledger's, " +
-				"and date out for today in UTC.",
+				"Ask who paid if the user didn't say, never assume it was them. " +
+				"Leave split_between out to split equally between everyone, " +
+				"and currency out for the ledger's.",
 			inputSchema: {
 				ledger: ledgerName,
 				...recordFields,
 				currency: recordFields.currency.optional(),
 				rate: recordFields.rate.optional(),
-				date: recordFields.date.optional(),
 				type: recordFields.type.default("expense"),
 				split_mode: recordFields.split_mode.default("shares"),
 				split_between: recordFields.split_between.optional(),
 				icon: recordFields.icon.default("🧾"),
+				repeat,
 			},
 			annotations: { destructiveHint: false, idempotentHint: false },
 		},
 		async input => {
-			const ledger = await load(input.ledger)
+			const ledger = await loadToChange(input.ledger)
 			const currency = input.currency ?? ledger.currency
-			const date = input.date ?? today()
 			const amount = parse(input.amount, currency)
 
 			const data = check(recordInput, {
@@ -318,8 +400,8 @@ export async function handleMcp(
 				icon: input.icon,
 				amount,
 				currency,
-				rate: await rateOf(ledger, currency, date, input.rate),
-				date,
+				rate: await rateOf(ledger, currency, input.date, input.rate),
+				date: input.date,
 				time: null,
 				payer_id: finder(ledger)(input.payer).id,
 				split_mode: input.split_mode,
@@ -327,9 +409,14 @@ export async function handleMcp(
 				image_id: null,
 			})
 
+			const twin = !input.repeat && recentTwin(ledger.records, data)
+			if (twin) return text(alreadyAdded(recordLine(ledger, twin)))
+
 			const id = crypto.randomUUID()
-			await saveRecord(db, caller, ledger.id, id, data)
-			return text(`Added ${recordLine(ledger, { ...data, id, created_at: 0 })}`)
+			await saveRecord(db, callerOf(ledger), ledger.id, id, data)
+			return text(
+				`Added on ${data.date}: ${recordLine(ledger, { ...data, id, created_at: 0 })}`,
+			)
 		},
 	)
 
@@ -348,7 +435,7 @@ export async function handleMcp(
 			annotations: { destructiveHint: true, idempotentHint: true },
 		},
 		async input => {
-			const ledger = await load(input.ledger)
+			const ledger = await loadToChange(input.ledger)
 			const { id, created_at, ...record } = recordOf(ledger, input.id)
 			const { amount, currency, rate, date } = await editedEntry(ledger, record, input)
 			const mode = input.split_mode ?? record.split_mode
@@ -383,7 +470,7 @@ export async function handleMcp(
 					: record.splits,
 			})
 
-			await saveRecord(db, caller, ledger.id, id, data)
+			await saveRecord(db, callerOf(ledger), ledger.id, id, data)
 			return text(`Saved ${recordLine(ledger, { ...data, id, created_at })}`)
 		},
 	)
@@ -395,31 +482,30 @@ export async function handleMcp(
 			description:
 				"Records money one person gave another, like paying back what they owe. " +
 				"Pass record_id when it pays for one record. " +
-				"Leave currency out for the ledger's, and date out for today in UTC.",
+				"Leave currency out for the ledger's.",
 			inputSchema: {
 				ledger: ledgerName,
 				...transferFields,
 				title: transferFields.title.default("Transfer"),
 				currency: transferFields.currency.optional(),
 				rate: transferFields.rate.optional(),
-				date: transferFields.date.optional(),
 				record_id: transferFields.record_id.optional(),
+				repeat,
 			},
 			annotations: { destructiveHint: false, idempotentHint: false },
 		},
 		async input => {
-			const ledger = await load(input.ledger)
+			const ledger = await loadToChange(input.ledger)
 			const find = finder(ledger)
 			const currency = input.currency ?? ledger.currency
-			const date = input.date ?? today()
 
 			const data = check(transferInput, {
 				title: input.title,
 				icon: "💸",
 				amount: parse(input.amount, currency),
 				currency,
-				rate: await rateOf(ledger, currency, date, input.rate),
-				date,
+				rate: await rateOf(ledger, currency, input.date, input.rate),
+				date: input.date,
 				time: null,
 				from_id: find(input.from).id,
 				to_id: find(input.to).id,
@@ -427,9 +513,14 @@ export async function handleMcp(
 				image_id: null,
 			})
 
+			const twin = !input.repeat && recentTwin(ledger.transfers, data)
+			if (twin) return text(alreadyAdded(transferLine(ledger, twin)))
+
 			const id = crypto.randomUUID()
-			await saveTransfer(db, caller, ledger.id, id, data)
-			return text(`Added ${transferLine(ledger, { ...data, id, created_at: 0 })}`)
+			await saveTransfer(db, callerOf(ledger), ledger.id, id, data)
+			return text(
+				`Added on ${data.date}: ${transferLine(ledger, { ...data, id, created_at: 0 })}`,
+			)
 		},
 	)
 
@@ -449,7 +540,7 @@ export async function handleMcp(
 			annotations: { destructiveHint: true, idempotentHint: true },
 		},
 		async input => {
-			const ledger = await load(input.ledger)
+			const ledger = await loadToChange(input.ledger)
 			const find = finder(ledger)
 			const transfer = ledger.transfers.find(t => t.id === input.id)
 			if (!transfer) throw new Error("No transfer with that id in this ledger")
@@ -468,7 +559,7 @@ export async function handleMcp(
 						: transfer.record_id,
 			})
 
-			await saveTransfer(db, caller, ledger.id, id, data)
+			await saveTransfer(db, callerOf(ledger), ledger.id, id, data)
 			return text(`Saved ${transferLine(ledger, { ...data, id, created_at })}`)
 		},
 	)
@@ -484,16 +575,16 @@ export async function handleMcp(
 			annotations: { destructiveHint: true, idempotentHint: false },
 		},
 		async ({ ledger: ledgerId, id }) => {
-			const ledger = await load(ledgerId)
+			const ledger = await loadToChange(ledgerId)
 
 			const transfer = ledger.transfers.find(t => t.id === id)
 			if (transfer) {
-				await deleteEntry(db, caller, "transfers", ledger.id, id)
+				await deleteEntry(db, callerOf(ledger), "transfers", ledger.id, id)
 				return text(`Deleted ${transferLine(ledger, transfer)}`)
 			}
 
 			const record = recordOf(ledger, id)
-			await deleteEntry(db, caller, "records", ledger.id, id)
+			await deleteEntry(db, callerOf(ledger), "records", ledger.id, id)
 			const linked = ledger.transfers.filter(t => t.record_id === id)
 			return text(
 				`Deleted ${recordLine(ledger, record)}`,
@@ -517,14 +608,18 @@ export async function handleMcp(
 		},
 		async ({ ledger: ledgerId }) => {
 			const ledger = await load(ledgerId)
+			const name = nameOf(ledger)
 			const balances = balancesOf(ledger)
 
 			return text(
+				...(ledger.me ? [youAre(ledger)] : []),
 				...ledger.people.map(p => {
 					const value = balances[p.id]!
-					if (!value) return `- ${p.name} is settled up`
+					if (!value) return `- ${name(p.id)} is settled up`
 					const money = formatMoney(Math.abs(value), ledger.currency)
-					return value > 0 ? `- ${p.name} is owed ${money}` : `- ${p.name} owes ${money}`
+					return value > 0
+						? `- ${name(p.id)} is owed ${money}`
+						: `- ${name(p.id)} owes ${money}`
 				}),
 			)
 		},
@@ -545,6 +640,7 @@ export async function handleMcp(
 			const payments = settle(balancesOf(ledger))
 
 			return text(
+				...(ledger.me ? [youAre(ledger)] : []),
 				...(payments.length
 					? payments.map(
 							p =>
@@ -567,24 +663,66 @@ const text = (...lines: string[]) => ({
 /** Names come from the model, so case and spacing are forgiven. */
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
-const today = () => new Date().toISOString().slice(0, 10)
-
-function nameOf(ledger: Ledger) {
-	const names = new Map(ledger.people.map(p => [p.id, p.name]))
-	return (id: string) => names.get(id) ?? "someone removed"
+/** People who share a name also show their id, which `finder` takes too. */
+function nameOf({ people }: Ledger) {
+	return (id: string) => {
+		const match = people.find(p => p.id === id)
+		if (!match) return "someone removed"
+		const shared = people.some(p => p.id !== id && same(p.name, match.name))
+		return shared ? `${match.name} (id ${id})` : match.name
+	}
 }
 
-function finder(ledger: Ledger) {
+const youAre = (ledger: Opened) => `The user is ${nameOf(ledger)(ledger.me!)}.`
+
+const askWho = (ledger: Opened) =>
+	`Ask the user which person they are, then call choose_person. People: ${ledger.people.map(p => nameOf(ledger)(p.id)).join(", ")}`
+
+function finder(ledger: Opened) {
+	const names = ledger.people.map(p => nameOf(ledger)(p.id)).join(", ")
+
 	return (name: string) => {
-		const match = ledger.people.find(p => same(p.name, name))
-		if (!match) {
+		const id = name.toLowerCase().match(UUID)?.[0]
+		const matches = ledger.people.filter(p => (id ? p.id === id : same(p.name, name)))
+		if (matches.length > 1) {
 			throw new Error(
-				`Nobody called "${name}". People: ${ledger.people.map(p => p.name).join(", ")}`,
+				`More than one person is called "${name}", so ask the user which and pass their id. People: ${names}`,
 			)
 		}
+
+		const match =
+			matches[0] ?? (same(name, "me") && ledger.people.find(p => p.id === ledger.me))
+		if (!match) throw new Error(`Nobody called "${name}". People: ${names}`)
 		return match
 	}
 }
+
+/** An identical entry added moments ago, which is most likely the same call sent again. */
+function recentTwin<T extends LedgerRecord | Transfer>(
+	entries: T[],
+	input: Omit<T, "id" | "created_at">,
+) {
+	const key = (entry: Partial<LedgerRecord & Transfer>) =>
+		JSON.stringify([
+			entry.type,
+			entry.title,
+			entry.amount,
+			entry.currency,
+			entry.date,
+			entry.payer_id,
+			entry.split_mode,
+			entry.splits?.map(s => `${s.person_id} ${s.value}`).toSorted(),
+			entry.from_id,
+			entry.to_id,
+			entry.record_id,
+		])
+	const since = Date.now() - REPEAT_MINUTES * 60 * 1000
+	return entries.find(e => e.created_at > since && key(e) === key(input))
+}
+
+const alreadyAdded = (line: string) =>
+	`Nothing was added, because the same entry was added in the last ${REPEAT_MINUTES} minutes: ${line}. ` +
+	"If the user wants a second one, ask them, then call again with repeat."
 
 function recordOf(ledger: Ledger, id: string) {
 	const record = ledger.records.find(r => r.id === id)
@@ -648,7 +786,7 @@ async function editedEntry(
 }
 
 function splitsOf(
-	ledger: Ledger,
+	ledger: Opened,
 	mode: SplitMode,
 	between: SplitBetween | undefined,
 	amount: number,
