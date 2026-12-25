@@ -25,4 +25,5 @@ Splits shared costs between friends. One Cloudflare Worker serves a React app an
 - `bun run migrate --local`, then `bun run dev`: run locally.
 - `bun run test`, `bun run lint`, `bun run build`: check a change.
 - `bun run deploy`: build, migrate and publish. Needs `cf auth login`.
-- Every push to `main` goes live and every pull request gets a preview, but neither migrates. With a new migration, run `bun run migrate:preview` before pushing the branch, and `bun run migrate` right before merging. Previews share one database, a copy that's separate from the live one.
+- Every push to `main` migrates the live database and then goes live. That's set up in Cloudflare's build settings, with a token that only production builds have.
+- Every pull request gets a preview. Previews share one database, a copy that's separate from the live one, and don't migrate it. With a new migration, run `bun run migrate:preview` before pushing the branch.
