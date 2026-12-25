@@ -32,6 +32,7 @@ import {
 	transferInput,
 } from "~/schemas"
 import { addToKeyring, deleteEntry, loadLedger, saveRecord, saveTransfer } from "./ledgers"
+import type { Caller } from "./notifications"
 
 type Summary = Pick<Ledger, "id" | "title" | "icon" | "currency">
 type Unlock = (ledgerId: string, password: string) => Promise<Summary & { access_key: string }>
@@ -102,6 +103,12 @@ export async function handleMcp(
 				"Splits shared costs between friends, in ledgers. Call list_ledgers first, then get_ledger to learn who is in one.",
 		},
 	)
+	// Nobody says who is behind a connection, so its changes notify everyone
+	const caller: Caller = {
+		origin: new URL(request.url).origin,
+		personId: null,
+		fallbackName: "An assistant",
+	}
 
 	// Only rows whose key still matches, so a changed password drops the ledger
 	const ledgers = async () =>
@@ -321,7 +328,7 @@ export async function handleMcp(
 			})
 
 			const id = crypto.randomUUID()
-			await saveRecord(db, ledger.id, id, data)
+			await saveRecord(db, caller, ledger.id, id, data)
 			return text(`Added ${recordLine(ledger, { ...data, id, created_at: 0 })}`)
 		},
 	)
@@ -376,7 +383,7 @@ export async function handleMcp(
 					: record.splits,
 			})
 
-			await saveRecord(db, ledger.id, id, data)
+			await saveRecord(db, caller, ledger.id, id, data)
 			return text(`Saved ${recordLine(ledger, { ...data, id, created_at })}`)
 		},
 	)
@@ -421,7 +428,7 @@ export async function handleMcp(
 			})
 
 			const id = crypto.randomUUID()
-			await saveTransfer(db, ledger.id, id, data)
+			await saveTransfer(db, caller, ledger.id, id, data)
 			return text(`Added ${transferLine(ledger, { ...data, id, created_at: 0 })}`)
 		},
 	)
@@ -461,7 +468,7 @@ export async function handleMcp(
 						: transfer.record_id,
 			})
 
-			await saveTransfer(db, ledger.id, id, data)
+			await saveTransfer(db, caller, ledger.id, id, data)
 			return text(`Saved ${transferLine(ledger, { ...data, id, created_at })}`)
 		},
 	)
@@ -481,12 +488,12 @@ export async function handleMcp(
 
 			const transfer = ledger.transfers.find(t => t.id === id)
 			if (transfer) {
-				await deleteEntry(db, "transfers", ledger.id, id)
+				await deleteEntry(db, caller, "transfers", ledger.id, id)
 				return text(`Deleted ${transferLine(ledger, transfer)}`)
 			}
 
 			const record = recordOf(ledger, id)
-			await deleteEntry(db, "records", ledger.id, id)
+			await deleteEntry(db, caller, "records", ledger.id, id)
 			const linked = ledger.transfers.filter(t => t.record_id === id)
 			return text(
 				`Deleted ${recordLine(ledger, record)}`,

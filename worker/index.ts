@@ -6,12 +6,14 @@ import {
 	type LedgerSummary,
 	ledgerInput,
 	newLedgerInput,
+	pushSubscriptionInput,
 	recordInput,
 	transferInput,
 	unlockInput,
 } from "~/schemas"
-import { deleteEntry, loadLedger, saveRecord, saveTransfer, upsert } from "./ledgers"
+import { checkBelongs, deleteEntry, loadLedger, saveRecord, saveTransfer, upsert } from "./ledgers"
 import { handleMcp } from "./mcp"
+import { type Caller, notify, pushKeys } from "./notifications"
 import { oauth } from "./oauth"
 import { checkPassword, hashKey, hashPassword, newAccessKey } from "./passwords"
 
@@ -116,6 +118,9 @@ app.post(`${LEDGER}/unlock`, async c => {
 	return unlock(c, c.req.param("ledgerId"), password)
 })
 
+/** Browsers need this to subscribe, and it's the same for every ledger. */
+app.get("/push-key", async c => c.json((await pushKeys(c.env.DB)).public_key))
+
 // MCP clients sign in with OAuth and get a token that names a keyring of ledgers, with no
 // account behind it. Stateless, so every request builds its own server and GET has no stream.
 app.on(["GET", "DELETE"], "/mcp", c => c.body(null, 405))
@@ -183,6 +188,14 @@ app.put(LEDGER, async c => {
 		}
 	}
 
+	const kept = JSON.stringify(people.map(p => p.id))
+	const { results: removed } = await c.env.DB.prepare(
+		`SELECT name FROM people WHERE ledger_id = ?
+		AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY position`,
+	)
+		.bind(ledgerId, kept)
+		.all<{ name: string }>()
+
 	const accessKey = password ? newAccessKey() : null
 	await c.env.DB.batch([
 		c.env.DB.prepare(
@@ -201,24 +214,33 @@ app.put(LEDGER, async c => {
 		c.env.DB.prepare(
 			`DELETE FROM people WHERE ledger_id = ?
 			AND id NOT IN (SELECT value FROM json_each(?))`,
-		).bind(ledgerId, JSON.stringify(people.map(p => p.id))),
+		).bind(ledgerId, kept),
 		...people.map((person, position) =>
 			upsert(c.env.DB, "people", { ...person, ledger_id: ledgerId, position }),
 		),
 	])
 	if (accessKey) setAccessCookie(c, ledgerId, accessKey)
+	if (removed.length) {
+		notify(
+			c.env.DB,
+			callerOf(c),
+			ledgerId,
+			{},
+			(_, actor) => `${actor} removed ${removed.map(p => p.name).join(", ")}`,
+		)
+	}
 	return c.body(null, 204)
 })
 
 app.put(`${LEDGER}/records/:id{[0-9a-f-]{36}}`, async c => {
 	const { ledgerId, id } = c.req.param()
-	await saveRecord(c.env.DB, ledgerId, id, recordInput.parse(await c.req.json()))
+	await saveRecord(c.env.DB, callerOf(c), ledgerId, id, recordInput.parse(await c.req.json()))
 	return c.body(null, 204)
 })
 
 app.put(`${LEDGER}/transfers/:id{[0-9a-f-]{36}}`, async c => {
 	const { ledgerId, id } = c.req.param()
-	await saveTransfer(c.env.DB, ledgerId, id, transferInput.parse(await c.req.json()))
+	await saveTransfer(c.env.DB, callerOf(c), ledgerId, id, transferInput.parse(await c.req.json()))
 	return c.body(null, 204)
 })
 
@@ -227,7 +249,40 @@ app.delete(`${LEDGER}/:table{records|transfers}/:id`, async c => {
 		table: "records" | "transfers"
 	}
 
-	await deleteEntry(c.env.DB, table, ledgerId, id)
+	await deleteEntry(c.env.DB, callerOf(c), table, ledgerId, id)
+	return c.body(null, 204)
+})
+
+app.put(`${LEDGER}/push-subscription`, async c => {
+	const { ledgerId } = c.req.param()
+	const { endpoint, keys, person_id } = pushSubscriptionInput.parse(await c.req.json())
+	await checkBelongs(c.env.DB, ledgerId, "people", [person_id])
+
+	await c.env.DB.prepare(
+		`INSERT INTO push_subscriptions
+			(endpoint, ledger_id, person_id, p256dh, auth, access_key, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (endpoint, ledger_id) DO UPDATE SET person_id = excluded.person_id,
+			p256dh = excluded.p256dh, auth = excluded.auth, access_key = excluded.access_key`,
+	)
+		.bind(
+			endpoint,
+			ledgerId,
+			person_id,
+			keys.p256dh,
+			keys.auth,
+			c.get("ledger").access_key,
+			Date.now(),
+		)
+		.run()
+	return c.body(null, 204)
+})
+
+app.delete(`${LEDGER}/push-subscription`, async c => {
+	const { endpoint } = pushSubscriptionInput.pick({ endpoint: true }).parse(await c.req.json())
+	await c.env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ? AND ledger_id = ?")
+		.bind(endpoint, c.req.param("ledgerId"))
+		.run()
 	return c.body(null, 204)
 })
 
@@ -265,6 +320,14 @@ app.get(`${LEDGER}/images/:id`, async c => {
 })
 
 app.all("*", c => c.json({ error: "Not found" }, 404))
+
+function callerOf(c: Context<AppEnv>): Caller {
+	return {
+		origin: new URL(c.req.url).origin,
+		personId: c.req.header("x-person-id") ?? null,
+		fallbackName: "Someone",
+	}
+}
 
 async function limitTries(c: Context<AppEnv>) {
 	const ip = c.req.header("cf-connecting-ip") ?? "local"

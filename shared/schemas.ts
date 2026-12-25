@@ -75,10 +75,34 @@ export const transferInput = z
 	})
 	.refine(t => t.from_id !== t.to_id, { error: "Pick two different people" })
 
+// The Worker posts to this address, so only real push services are allowed
+const PUSH_HOSTS = [
+	"googleapis.com",
+	"google.com",
+	"push.apple.com",
+	"push.services.mozilla.com",
+	"notify.windows.com",
+]
+
+export const pushSubscriptionInput = z.object({
+	endpoint: z
+		.url({ protocol: /^https$/ })
+		.max(1000)
+		.refine(url => PUSH_HOSTS.some(host => new URL(url).hostname.endsWith(`.${host}`)), {
+			error: "This browser's notifications aren't supported",
+		}),
+	keys: z.object({
+		p256dh: z.string().regex(/^[\w-]{87}=?$/),
+		auth: z.string().regex(/^[\w-]{22}(==)?$/),
+	}),
+	person_id: id,
+})
+
 export type LedgerInput = z.infer<typeof ledgerInput>
 export type NewLedgerInput = z.infer<typeof newLedgerInput>
 export type RecordInput = z.infer<typeof recordInput>
 export type TransferInput = z.infer<typeof transferInput>
+export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInput>
 
 export type SplitMode = (typeof SPLIT_MODES)[number]
 export type Person = LedgerInput["people"][number]

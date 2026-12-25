@@ -17,7 +17,11 @@ export function inLedgerCurrency(ledger: Ledger, entry: LedgerRecord | Transfer)
 }
 
 /** What each person's part of a record comes to, out of `total`. */
-export function sharesOf(ledger: Ledger, record: LedgerRecord, total: number): Amounts {
+export function sharesOf(
+	ledger: Pick<Ledger, "people">,
+	record: LedgerRecord,
+	total: number,
+): Amounts {
 	// Ledger order keeps the leftover won or cent on the same person everywhere
 	const splits = ledger.people.flatMap(p => record.splits.filter(s => s.person_id === p.id))
 	const parts = allocate(

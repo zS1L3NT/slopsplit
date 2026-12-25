@@ -1,5 +1,7 @@
 import { HTTPException } from "hono/http-exception"
-import type { Ledger, RecordInput, TransferInput } from "~/schemas"
+import { deletedText, savedRecordText, savedTransferText } from "~/notifications"
+import type { Ledger, LedgerRecord, RecordInput, Transfer, TransferInput } from "~/schemas"
+import { type Caller, notify } from "./notifications"
 
 /** The whole ledger, as the app and the MCP server both read it. */
 export async function loadLedger(
@@ -34,12 +36,19 @@ export async function loadLedger(
 	}
 }
 
-export async function saveRecord(db: D1Database, ledgerId: string, id: string, input: RecordInput) {
+export async function saveRecord(
+	db: D1Database,
+	caller: Caller,
+	ledgerId: string,
+	id: string,
+	input: RecordInput,
+) {
 	const { splits, ...record } = input
 
 	await checkNotElsewhere(db, ledgerId, "records", id)
 	await checkBelongs(db, ledgerId, "people", [record.payer_id, ...splits.map(s => s.person_id)])
 	await checkBelongs(db, ledgerId, "images", [record.image_id])
+	const before = await findRecord(db, ledgerId, id)
 
 	await db.batch([
 		deleteImage(db, "records", ledgerId, id, record.image_id),
@@ -52,10 +61,14 @@ export async function saveRecord(db: D1Database, ledgerId: string, id: string, i
 		),
 		bumpVersion(db, ledgerId),
 	])
+	notify(db, caller, ledgerId, { path: `/records/${id}`, tag: id }, (ledger, actor) =>
+		savedRecordText(ledger, actor, before, { ...input, id, created_at: 0 }),
+	)
 }
 
 export async function saveTransfer(
 	db: D1Database,
+	caller: Caller,
 	ledgerId: string,
 	id: string,
 	transfer: TransferInput,
@@ -64,26 +77,38 @@ export async function saveTransfer(
 	await checkBelongs(db, ledgerId, "people", [transfer.from_id, transfer.to_id])
 	await checkBelongs(db, ledgerId, "records", [transfer.record_id])
 	await checkBelongs(db, ledgerId, "images", [transfer.image_id])
+	const before = await findTransfer(db, ledgerId, id)
 
 	await db.batch([
 		deleteImage(db, "transfers", ledgerId, id, transfer.image_id),
 		upsert(db, "transfers", { id, ledger_id: ledgerId, ...transfer, created_at: Date.now() }),
 		bumpVersion(db, ledgerId),
 	])
+	notify(db, caller, ledgerId, { path: `/transfers/${id}`, tag: id }, (ledger, actor) =>
+		savedTransferText(ledger, actor, before, { ...transfer, id, created_at: 0 }),
+	)
 }
 
 /** Deleting a record keeps its transfers, which stop being linked to it. */
 export async function deleteEntry(
 	db: D1Database,
+	caller: Caller,
 	table: "records" | "transfers",
 	ledgerId: string,
 	id: string,
 ) {
+	const before = await (table === "records" ? findRecord : findTransfer)(db, ledgerId, id)
+
 	await db.batch([
 		deleteImage(db, table, ledgerId, id, null),
 		db.prepare(`DELETE FROM ${table} WHERE id = ? AND ledger_id = ?`).bind(id, ledgerId),
 		bumpVersion(db, ledgerId),
 	])
+	if (before) {
+		notify(db, caller, ledgerId, { tag: id }, (ledger, actor) =>
+			deletedText(ledger, actor, before),
+		)
+	}
 }
 
 export function addToKeyring(
@@ -118,6 +143,22 @@ function bumpVersion(db: D1Database, ledgerId: string) {
 	return db.prepare("UPDATE ledgers SET version = version + 1 WHERE id = ?").bind(ledgerId)
 }
 
+async function findRecord(db: D1Database, ledgerId: string, id: string) {
+	const [records, splits] = await db.batch<Record<string, unknown>>([
+		db.prepare("SELECT * FROM records WHERE id = ? AND ledger_id = ?").bind(id, ledgerId),
+		db.prepare("SELECT person_id, value FROM record_splits WHERE record_id = ?").bind(id),
+	])
+	const record = records!.results[0]
+	return record ? ({ ...record, splits: splits!.results } as LedgerRecord) : null
+}
+
+function findTransfer(db: D1Database, ledgerId: string, id: string) {
+	return db
+		.prepare("SELECT * FROM transfers WHERE id = ? AND ledger_id = ?")
+		.bind(id, ledgerId)
+		.first<Transfer>()
+}
+
 /** Deletes an entry's current image, unless it's the one being kept. */
 function deleteImage(
 	db: D1Database,
@@ -150,7 +191,7 @@ async function checkNotElsewhere(
 	}
 }
 
-async function checkBelongs(
+export async function checkBelongs(
 	db: D1Database,
 	ledgerId: string,
 	table: "people" | "records" | "images",
