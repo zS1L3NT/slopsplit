@@ -1,9 +1,11 @@
 import { ChevronRight } from "lucide-react"
 import { Link } from "react-router"
+import { FilterToggle } from "@/components/filter-toggle"
 import { HeroMoney } from "@/components/money"
 import { Group, Page, Section } from "@/components/page"
 import { PersonAvatar } from "@/components/people"
 import { Button } from "@/components/ui/button"
+import { useLedgerFlag, useSettleMode } from "@/lib/use-ledger-prefs"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
 import {
@@ -18,18 +20,23 @@ import { formatMoney } from "~/money"
 
 export function Balances() {
 	const { ledger, me } = useLedger()
+	const [onlyMine, setOnlyMine] = useLedgerFlag(`only-mine:${ledger.id}`)
+	const [settleMode] = useSettleMode(ledger.id)
 	const balances = balancesOf(ledger)
 	const myBalance = balances[me] ?? 0
 	const money = (amount: number) => formatMoney(amount, ledger.currency)
 
 	const name = (id: string) => ledger.people.find(p => p.id === id)?.name ?? "Someone"
 	const isMine = (p: { from_id: string; to_id: string }) => p.from_id === me || p.to_id === me
-	const settlements = settleAll(ledger).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
-	const disputed = ledger.settlements
+	const allPairs = openPairs(ledger).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
+	const allSettlements = settleAll(ledger).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
+	const allDisputed = ledger.settlements
 		.filter(s => s.receipt === "disputed")
 		.sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
 
-	const pairs = openPairs(ledger).sort((a, b) => Number(isMine(b)) - Number(isMine(a)))
+	const pairs = onlyMine ? allPairs.filter(isMine) : allPairs
+	const settlements = onlyMine ? allSettlements.filter(isMine) : allSettlements
+	const disputed = onlyMine ? allDisputed.filter(isMine) : allDisputed
 
 	const spent = ledger.records.reduce(
 		(acc, record) => {
@@ -60,22 +67,65 @@ export function Balances() {
 				<HeroMoney amount={myBalance} currency={ledger.currency} size="md" />
 			</div>
 
-			{pairs.length > 0 && (
-				<Section title="Settle up">
-					<Group>
-						{pairs.map(pair => (
-							<SettleRow
-								key={`${pair.from_id}-${pair.to_id}-${pair.count}`}
-								pair={pair}
-								detail={
-									pair.count
-										? ` · ${pair.count} ${pair.count === 1 ? "record" : "records"}`
-										: " · not for a record"
-								}
-								source={pair.count ? undefined : "loose"}
-							/>
-						))}
-					</Group>
+			<div className="-mb-2 flex flex-wrap items-center gap-2">
+				<FilterToggle checked={onlyMine} onChange={setOnlyMine}>
+					Involving you
+				</FilterToggle>
+			</div>
+
+			{settleMode === "pairs" ? (
+				(pairs.length > 0 || allDisputed.length > MAX_DISPUTED) && (
+					<Section title="Settle up">
+						{allDisputed.length > MAX_DISPUTED ? (
+							<p className="font-detail px-0.5 text-sm text-muted-foreground">
+								Too many settlements didn't arrive to work out what's left. Sort
+								some of those out first.
+							</p>
+						) : (
+							<Group>
+								{pairs.map(pair => (
+									<SettleRow
+										key={`${pair.from_id}-${pair.to_id}-${pair.count}`}
+										pair={pair}
+										detail={
+											pair.count
+												? ` · ${pair.count} ${pair.count === 1 ? "record" : "records"}`
+												: " · not for a record"
+										}
+										source={pair.count ? undefined : "loose"}
+									/>
+								))}
+							</Group>
+						)}
+					</Section>
+				)
+			) : (
+				<Section title="Settle everyone">
+					<p className="font-detail px-0.5 text-sm text-muted-foreground">
+						{settlements.length
+							? "A shorter way to clear everyone. These aren't tied to records, and you may pay someone you don't owe directly." +
+								(allDisputed.length
+									? " What depends on money that didn't arrive is left out."
+									: "")
+							: allDisputed.length > MAX_DISPUTED
+								? "Too many settlements didn't arrive to work out what's left. Sort some of those out first."
+								: allSettlements.length
+									? "Nothing for you to settle."
+									: allDisputed.length
+										? "Nothing else to settle, apart from what didn't arrive."
+										: "Everyone is settled up."}
+					</p>
+					{settlements.length > 0 && (
+						<Group>
+							{settlements.map(settlement => (
+								<SettleRow
+									key={`${settlement.from_id}-${settlement.to_id}`}
+									pair={settlement}
+									source="all"
+								/>
+							))}
+						</Group>
+					)}
 				</Section>
 			)}
 
@@ -166,32 +216,6 @@ export function Balances() {
 						<span className="font-row tnum text-[0.9375rem]">{money(spent.me)}</span>
 					</div>
 				</Group>
-			</Section>
-
-			<Section title="Settle everything">
-				<p className="font-detail px-0.5 text-sm text-muted-foreground">
-					{settlements.length
-						? "A shorter way to clear everyone, instead of Settle up. These aren't tied to records, and you may pay someone you don't owe directly." +
-							(disputed.length
-								? " What depends on money that didn't arrive is left out."
-								: "")
-						: disputed.length > MAX_DISPUTED
-							? "Too many settlements didn't arrive to work out what's left. Sort some of those out first."
-							: disputed.length
-								? "Nothing else to settle, apart from what didn't arrive."
-								: "Everyone is settled up."}
-				</p>
-				{settlements.length > 0 && (
-					<Group>
-						{settlements.map(settlement => (
-							<SettleRow
-								key={`${settlement.from_id}-${settlement.to_id}`}
-								pair={settlement}
-								source="all"
-							/>
-						))}
-					</Group>
-				)}
 			</Section>
 		</Page>
 	)

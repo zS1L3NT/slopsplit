@@ -1,13 +1,15 @@
 import { ArrowLeftRight, Plus, Scale, Settings } from "lucide-react"
-import { useLayoutEffect, useRef, useState } from "react"
+import { useLayoutEffect, useRef } from "react"
 import { Link } from "react-router"
 import { CopyLinkButton } from "@/components/copy-link-button"
+import { FilterToggle } from "@/components/filter-toggle"
 import { HeroMoney } from "@/components/money"
 import { Group, IconDisc, Page, Section } from "@/components/page"
 import { PushNotice } from "@/components/push-controls"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { byDate, formatDate } from "@/lib/dates"
+import { useLedgerFlag } from "@/lib/use-ledger-prefs"
 import { cn } from "@/lib/utils"
 import { useLedger } from "@/pages/ledger-layout"
 import {
@@ -32,24 +34,30 @@ export function LedgerChat() {
 	const balance = balances[me] ?? 0
 	const debts = debtsOf(ledger)
 
-	const [hidden, setHidden] = useState(
-		() => localStorage.getItem(`hide-settlements:${ledger.id}`) === "1",
-	)
-	const toggleHidden = () => {
-		localStorage.setItem(`hide-settlements:${ledger.id}`, hidden ? "0" : "1")
-		setHidden(!hidden)
-	}
+	const [onlyMine, setOnlyMine] = useLedgerFlag(`only-mine:${ledger.id}`)
+	const [hideSettlements, setHideSettlements] = useLedgerFlag(`hide-settlements:${ledger.id}`)
+
+	const involvesMe = (record: LedgerRecord) =>
+		record.payer_id === me ||
+		record.splits.some(s => s.person_id === me) ||
+		me in outstandingOf(ledger, record, debts)
+
+	const shownRecords = onlyMine ? ledger.records.filter(involvesMe) : ledger.records
 	// A settlement that needs something from this person always shows
-	const shown = ledger.settlements.filter(
-		s =>
-			!hidden ||
+	const shownSettlements = ledger.settlements.filter(s => {
+		const isMine = s.from_id === me || s.to_id === me
+		if (onlyMine && !isMine) return false
+		return (
+			!hideSettlements ||
 			(s.removal_requested_at !== null && s.from_id === me) ||
 			(s.receipt === "unconfirmed" && s.to_id === me) ||
-			(s.receipt === "disputed" && (s.from_id === me || s.to_id === me)),
-	)
+			(s.receipt === "disputed" && isMine)
+		)
+	})
 
 	// Newest first
-	const entries = [...ledger.records, ...shown].sort(byDate).reverse()
+	const entries = [...shownRecords, ...shownSettlements].sort(byDate).reverse()
+	const hasEntries = ledger.records.length > 0 || ledger.settlements.length > 0
 
 	const count = useRef(entries.length)
 	count.current = entries.length
@@ -106,14 +114,17 @@ export function LedgerChat() {
 
 			<PushNotice ledgerId={ledger.id} me={me} />
 
-			{ledger.settlements.length > 0 && (
-				<button
-					type="button"
-					className="font-pill -my-2 self-end px-0.5 py-1 text-sm text-accent-blue hover:underline"
-					onClick={toggleHidden}
-				>
-					{hidden ? "Show settlements" : "Hide settlements"}
-				</button>
+			{(hasEntries || onlyMine || hideSettlements) && (
+				<div className="-mb-2 flex flex-wrap items-center gap-2">
+					<FilterToggle checked={onlyMine} onChange={setOnlyMine}>
+						Involving you
+					</FilterToggle>
+					{(ledger.settlements.length > 0 || hideSettlements) && (
+						<FilterToggle checked={hideSettlements} onChange={setHideSettlements}>
+							Hide settlements
+						</FilterToggle>
+					)}
+				</div>
 			)}
 
 			{days.length ? (
@@ -148,6 +159,21 @@ export function LedgerChat() {
 						</Section>
 					))}
 				</div>
+			) : hasEntries ? (
+				<Empty>
+					<EmptyHeader>
+						<EmptyTitle className="font-section text-base">
+							{onlyMine ? "Nothing involving you" : "No expenses yet"}
+						</EmptyTitle>
+						<EmptyDescription>
+							{onlyMine && hideSettlements
+								? "Turn off a filter above to see the rest of the ledger."
+								: onlyMine
+									? "None of the entries here involve you yet."
+									: "Settlements are hidden. Turn off the filter above to see them."}
+						</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
 			) : (
 				<Empty>
 					<EmptyHeader>

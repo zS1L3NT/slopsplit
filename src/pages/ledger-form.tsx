@@ -8,12 +8,14 @@ import { EmojiPicker } from "@/components/emoji-picker"
 import { Group, Page, Section } from "@/components/page"
 import { PersonSelect } from "@/components/people"
 import { PushRow } from "@/components/push-controls"
+import { SegmentedControl } from "@/components/segmented-control"
 import { SubmitButton } from "@/components/submit-button"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { createLedger, saveLedger } from "@/lib/api"
 import { refreshPush } from "@/lib/push"
 import { useGoBack } from "@/lib/use-go-back"
+import { useSettleMode } from "@/lib/use-ledger-prefs"
 import type { LedgerContext } from "@/pages/ledger-layout"
 import { ledgerInput, newLedgerInput } from "~/schemas"
 
@@ -26,6 +28,7 @@ export function LedgerForm() {
 	const goBack = useGoBack(`/ledgers/${ledger?.id}`)
 
 	const [id] = useState(() => ledger?.id ?? crypto.randomUUID())
+	const [settleMode, setSettleMode] = useSettleMode(id)
 	const [title, setTitle] = useState(ledger?.title ?? "")
 	const [icon, setIcon] = useState(ledger?.icon ?? "✈️")
 	const [currency, setCurrency] = useState(ledger?.currency ?? "KRW")
@@ -80,48 +83,67 @@ export function LedgerForm() {
 			back={ledger ? `/ledgers/${id}` : "/"}
 		>
 			{context && ledger && (
-				<Group inset="flush">
-					<PersonSelect
-						people={context.ledger.people}
-						value={context.me}
-						onChange={context.setMe}
-						label="You are"
-						me={context.me}
-					/>
-					<PushRow ledgerId={ledger.id} me={context.me} />
-					<button
-						type="button"
-						className="font-row flex min-h-14 w-full items-center justify-between gap-3 px-4 text-[0.9375rem] text-tint-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
-						onClick={() =>
-							navigator.clipboard
-								.writeText(`${location.origin}/ledgers/${ledger.id}`)
-								.then(
-									() => toast.success("Invite link copied"),
-									() =>
-										toast.error(
-											"Couldn't copy the link, copy it from the address bar",
-										),
+				<>
+					<Group inset="flush">
+						<PersonSelect
+							people={context.ledger.people}
+							value={context.me}
+							onChange={context.setMe}
+							label="You are"
+							me={context.me}
+						/>
+						<PushRow ledgerId={ledger.id} me={context.me} />
+						<button
+							type="button"
+							className="font-row flex min-h-14 w-full items-center justify-between gap-3 px-4 text-[0.9375rem] text-tint-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
+							onClick={() =>
+								navigator.clipboard
+									.writeText(`${location.origin}/ledgers/${ledger.id}`)
+									.then(
+										() => toast.success("Invite link copied"),
+										() =>
+											toast.error(
+												"Couldn't copy the link, copy it from the address bar",
+											),
+									)
+							}
+						>
+							<span>Copy invite link</span>
+							<Link2 className="size-4 shrink-0" />
+						</button>
+						{/* The same link for every ledger: Claude adds this one with add_ledger and its password */}
+						<button
+							type="button"
+							className="font-row flex min-h-14 w-full items-center justify-between gap-3 px-4 text-[0.9375rem] text-tint-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
+							onClick={() =>
+								navigator.clipboard.writeText(`${location.origin}/api/mcp`).then(
+									() => toast.success("Claude connector link copied"),
+									() => toast.error("Couldn't copy the connector link"),
 								)
-						}
-					>
-						<span>Copy invite link</span>
-						<Link2 className="size-4 shrink-0" />
-					</button>
-					{/* The same link for every ledger: Claude adds this one with add_ledger and its password */}
-					<button
-						type="button"
-						className="font-row flex min-h-14 w-full items-center justify-between gap-3 px-4 text-[0.9375rem] text-tint-foreground transition-colors duration-100 hover:bg-secondary/60 active:bg-secondary"
-						onClick={() =>
-							navigator.clipboard.writeText(`${location.origin}/api/mcp`).then(
-								() => toast.success("Claude connector link copied"),
-								() => toast.error("Couldn't copy the connector link"),
-							)
-						}
-					>
-						<span>Copy Claude connector link</span>
-						<Bot className="size-4 shrink-0" />
-					</button>
-				</Group>
+							}
+						>
+							<span>Copy Claude connector link</span>
+							<Bot className="size-4 shrink-0" />
+						</button>
+					</Group>
+
+					<Section title="Balances">
+						<SegmentedControl
+							value={settleMode}
+							onChange={setSettleMode}
+							options={[
+								{ value: "pairs", label: "Settle up" },
+								{ value: "all", label: "Settle everyone" },
+							]}
+							label="Balances"
+						/>
+						<p className="font-detail px-0.5 text-sm text-muted-foreground">
+							{settleMode === "pairs"
+								? "Shows what each pair owes each other directly, tied to records."
+								: "Shows fewer settlements to clear everyone, even between people who don't owe directly."}
+						</p>
+					</Section>
+				</>
 			)}
 
 			<form
